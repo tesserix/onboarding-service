@@ -81,3 +81,34 @@ func TestStaffAccountUnlockApplicationRoleRunsLifecycleButCannotRewriteHistory(t
 	require.ErrorAs(t, err, &illegal)
 	require.Equal(t, "23514", illegal.Code, "a decided unlock is final")
 }
+
+func TestStaffAccountUnlockDecidedWithoutWriteIsInsertedFinal(t *testing.T) {
+	s := newStore(t)
+	p := seedProduct(t, s, "helivanta")
+	tenant := uuid.New()
+	org, err := s.CreateOrganization(t.Context(), Organization{ID: tenant, ZitadelOrgID: "helivanta-" + tenant.String(), Name: "Synthetic unlock tenant", CreatedByProduct: p.Key})
+	require.NoError(t, err)
+	require.NoError(t, s.Grant(t.Context(), org.ID, p.Key, nil))
+	config := s.pool.Config()
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `SET ROLE onboarding`)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	app := New(pool)
+	command := StaffAccountUnlockCommand{
+		Scope: StaffIdentityScope{CommandID: uuid.Must(uuid.NewV7()), OrgID: tenant, ProductKey: "helivanta", MachineSubject: p.MachineUserID,
+			ActorSubject: "synthetic-admin", ProviderOrgID: org.ZitadelOrgID, ProviderProjectID: p.ZitadelProjectID},
+		Input: customercontract.StaffAccountUnlockInput{ActorSubject: "synthetic-admin", Subject: "synthetic-staff", StaffID: uuid.NewString(), ExpectedStaffVersion: 7, Reason: "Locked out at shift start"},
+	}
+	_, err = app.DecideStaffAccountUnlock(t.Context(), command, "completed", "42", unlockEvent(command, "completed"))
+	require.ErrorIs(t, err, ErrConflict, "completed needs a retained claim")
+	decided, err := app.DecideStaffAccountUnlock(t.Context(), command, "not_locked", "", unlockEvent(command, "not_locked"))
+	require.NoError(t, err)
+	require.Equal(t, "not_locked", decided.State)
+	again, err := app.DecideStaffAccountUnlock(t.Context(), command, "rejected", "", unlockEvent(command, "rejected"))
+	require.NoError(t, err)
+	require.Equal(t, "not_locked", again.State, "a decided command is final")
+}

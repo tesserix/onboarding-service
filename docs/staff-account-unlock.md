@@ -53,6 +53,21 @@ reads the account again: still locked unlocks again; active is `completed`,
 confirmed by that readback, because the earlier attempt may have cleared the
 lock before its acknowledgement was lost.
 
+A `processing` or `unavailable` row always means a native unlock may have been
+sent: the claim is taken only immediately before the unlock call. An outcome
+known without a native write (`not_locked`, an owner/manager `rejected`) is
+inserted already final in one transaction, so a lost record leaves no row and
+a retry reads the account afresh rather than mistaking it for a sent unlock.
+
+A command first claimed over 10 minutes ago never sends another unlock. If the
+account is locked on such a resend, the command is decided `rejected`; if it is
+active, the earlier attempt is confirmed `completed`. A late resend therefore
+cannot unlock an account that was locked again afterwards. Start a new command
+instead.
+
+`GET` is read-only and answers `404` for a command that was never claimed or
+decided (for example, when the account read was unavailable).
+
 Unlock clears the lock and Zitadel's failed-attempt counter. It does not change
 the password, the authenticator or security keys, and it signs nobody in.
 

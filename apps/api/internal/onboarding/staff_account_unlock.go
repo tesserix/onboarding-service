@@ -90,6 +90,9 @@ func (s *Service) UnlockStaffAccount(ctx context.Context, p authz.Principal, ten
 		outcome = "rejected"
 	case err != nil:
 		return empty, ErrUnavailable
+	case account.State == "locked" && retained && existing.Stale:
+		// A command first claimed over 10 minutes ago never sends another unlock.
+		outcome = "rejected"
 	case account.State == "locked":
 	case retained && account.State == "active":
 		// An earlier claim of this command may have unlocked before its
@@ -106,6 +109,15 @@ func (s *Service) UnlockStaffAccount(ctx context.Context, p authz.Principal, ten
 	if current != scope {
 		return empty, ErrUnavailable
 	}
+	if outcome != "" {
+		// Known without a native write: recorded final in one transaction, never via processing.
+		stage = "decide"
+		decided, err := s.store.DecideStaffAccountUnlock(ctx, c, outcome, sequence, staffUnlockEvent(ctx, scope, outcome))
+		if err != nil {
+			return empty, staffUnlockClaimError(err)
+		}
+		return staffUnlockReceipt(decided), nil
+	}
 	stage = "claim"
 	claimed, _, err := s.store.ClaimStaffAccountUnlock(ctx, c, staffUnlockEvent(ctx, scope, "claim"))
 	if err != nil {
@@ -114,17 +126,15 @@ func (s *Service) UnlockStaffAccount(ctx context.Context, p authz.Principal, ten
 	if store.StaffAccountUnlockFinal(claimed.State) {
 		return staffUnlockReceipt(claimed), nil
 	}
-	if outcome == "" {
-		stage = "unlock"
-		proof, unlockErr := s.staffUnlockSource.UnlockStaffAccount(ctx, scope.ProviderOrgID, in.Subject)
-		switch {
-		case unlockErr == nil:
-			outcome, sequence = "completed", proof.Sequence
-		case errors.Is(unlockErr, zitadel.ErrStaffUnlockRefused):
-			outcome = "rejected"
-		default:
-			outcome = "unavailable"
-		}
+	stage = "unlock"
+	proof, unlockErr := s.staffUnlockSource.UnlockStaffAccount(ctx, scope.ProviderOrgID, in.Subject)
+	switch {
+	case unlockErr == nil:
+		outcome, sequence = "completed", proof.Sequence
+	case errors.Is(unlockErr, zitadel.ErrStaffUnlockRefused):
+		outcome = "rejected"
+	default:
+		outcome = "unavailable"
 	}
 	// The outcome must be retained even if the caller has gone.
 	recordCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -306,4 +307,80 @@ func (l *lockStateSource) StaffAccountLockState(context.Context, string, string)
 func (l *lockStateSource) UnlockStaffAccount(context.Context, string, string) (zitadel.StaffAccountState, error) {
 	l.writes.Add(1)
 	return zitadel.StaffAccountState{}, zitadel.ErrIdentityUnavailable
+}
+
+// failUnlockState makes any write of state in this tenant fail, as a lost
+// record would; the returned func removes it.
+func failUnlockState(t *testing.T, pool *pgxpool.Pool, tenant uuid.UUID, state string) func() {
+	t.Helper()
+	name := "fail_unlock_" + strings.ReplaceAll(tenant.String(), "-", "")
+	_, err := pool.Exec(t.Context(), `CREATE FUNCTION `+name+`() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF NEW.org_id='`+tenant.String()+`' AND NEW.state='`+state+`' THEN RAISE EXCEPTION 'injected record failure'; END IF; RETURN NEW; END $$`)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), `CREATE TRIGGER `+name+` BEFORE INSERT OR UPDATE ON staff_account_unlock_commands FOR EACH ROW EXECUTE FUNCTION `+name+`()`)
+	require.NoError(t, err)
+	drop := func() {
+		_, _ = pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS `+name+` ON staff_account_unlock_commands`)
+		_, _ = pool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+name+`()`)
+	}
+	t.Cleanup(drop)
+	return drop
+}
+
+func TestStaffAccountUnlockLostNotLockedRecordNeverBecomesCompleted(t *testing.T) {
+	for _, tc := range []struct{ name, first string }{{"active", "active"}, {"inactive_then_activated", "inactive"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &unlockSource{states: []string{tc.first}}
+			svc, pool, tenant, in, _ := unlockFixture(t, source)
+			command := uuid.Must(uuid.NewV7())
+			restore := failUnlockState(t, pool, tenant, "not_locked")
+			_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+			require.ErrorIs(t, err, ErrUnavailable)
+			restore()
+			source.states = []string{"active"}
+			got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+			require.NoError(t, err)
+			require.Equal(t, "not_locked", got.Result, "no native unlock was ever sent")
+			require.Zero(t, source.writes.Load())
+		})
+	}
+}
+
+func TestStaffAccountUnlockNeverClaimedCommandIsNotFound(t *testing.T) {
+	source := &unlockSource{readErr: zitadel.ErrIdentityUnavailable, states: []string{"locked"}}
+	svc, _, tenant, in, _ := unlockFixture(t, source)
+	command := uuid.Must(uuid.NewV7())
+	_, err := svc.ReadStaffAccountUnlock(unlockCtx(t), product("helivanta"), tenant, command, in.ActorSubject)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.ErrorIs(t, err, ErrUnavailable)
+	_, err = svc.ReadStaffAccountUnlock(unlockCtx(t), product("helivanta"), tenant, command, in.ActorSubject)
+	require.ErrorIs(t, err, ErrNotFound, "a native read failure claims nothing")
+	require.Zero(t, source.writes.Load())
+}
+
+func TestStaffAccountUnlockStaleCommandNeverSendsAnotherUnlock(t *testing.T) {
+	for _, prior := range []string{"unavailable", "processing"} {
+		t.Run(prior, func(t *testing.T) {
+			source := &unlockSource{states: []string{"locked"}, unlockErr: zitadel.ErrIdentityUnavailable}
+			svc, pool, tenant, in, _ := unlockFixture(t, source)
+			command := uuid.Must(uuid.NewV7())
+			_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+			require.ErrorIs(t, err, ErrUnavailable)
+			_, err = pool.Exec(t.Context(), `ALTER TABLE staff_account_unlock_commands DISABLE TRIGGER staff_account_unlock_command_guard`)
+			require.NoError(t, err)
+			_, err = pool.Exec(t.Context(), `UPDATE staff_account_unlock_commands SET state=$2, created_at=clock_timestamp()-interval '11 minutes', updated_at=clock_timestamp()-interval '11 minutes' WHERE id=$1`, command, prior)
+			require.NoError(t, err)
+			_, err = pool.Exec(t.Context(), `ALTER TABLE staff_account_unlock_commands ENABLE TRIGGER staff_account_unlock_command_guard`)
+			require.NoError(t, err)
+			source.unlockErr = nil
+			got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+			require.NoError(t, err)
+			require.Equal(t, "rejected", got.Result)
+			require.Equal(t, int32(1), source.writes.Load(), "a stale command sends no second unlock")
+			read, err := svc.ReadStaffAccountUnlock(unlockCtx(t), product("helivanta"), tenant, command, in.ActorSubject)
+			require.NoError(t, err)
+			require.Equal(t, "rejected", read.Result)
+		})
+	}
 }

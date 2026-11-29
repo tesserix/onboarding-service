@@ -19,6 +19,9 @@ type StaffAccountUnlockCommand struct {
 	Input          customercontract.StaffAccountUnlockInput
 	State          string // processing, unavailable, completed, not_locked, rejected
 	NativeSequence string
+	// Stale is a command first claimed over 10 minutes ago: it must never send
+	// another native unlock, so a late resend cannot become a standing unlock.
+	Stale bool
 }
 
 func (StaffAccountUnlockCommand) String() string   { return "[redacted staff account unlock command]" }
@@ -29,13 +32,13 @@ func StaffAccountUnlockFinal(state string) bool {
 	return state == "completed" || state == "not_locked" || state == "rejected"
 }
 
-const staffUnlockColumns = `machine_subject,actor_subject,target_subject,provider_org_id,provider_project_id,staff_id,staff_version,reason,state,coalesce(native_sequence,'')`
+const staffUnlockColumns = `machine_subject,actor_subject,target_subject,provider_org_id,provider_project_id,staff_id,staff_version,reason,state,coalesce(native_sequence,''),created_at < clock_timestamp() - interval '10 minutes'`
 
 func scanStaffUnlock(row pgx.Row, scope StaffIdentityScope) (StaffAccountUnlockCommand, error) {
 	out := StaffAccountUnlockCommand{Scope: scope}
 	var staff uuid.UUID
 	err := row.Scan(&out.Scope.MachineSubject, &out.Input.ActorSubject, &out.Input.Subject, &out.Scope.ProviderOrgID, &out.Scope.ProviderProjectID,
-		&staff, &out.Input.ExpectedStaffVersion, &out.Input.Reason, &out.State, &out.NativeSequence)
+		&staff, &out.Input.ExpectedStaffVersion, &out.Input.Reason, &out.State, &out.NativeSequence, &out.Stale)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StaffAccountUnlockCommand{}, ErrNotFound
 	}
@@ -99,14 +102,9 @@ func (s *Store) ClaimStaffAccountUnlock(ctx context.Context, c StaffAccountUnloc
 		existing, err := readExactStaffUnlock(ctx, tx, c, " FOR UPDATE")
 		switch {
 		case errors.Is(err, ErrNotFound):
-			i := c.Input
-			if _, err = tx.Exec(ctx, `INSERT INTO staff_account_unlock_commands(id,org_id,product_key,machine_subject,actor_subject,target_subject,provider_org_id,provider_project_id,staff_id,staff_version,reason,state)
- VALUES($1,$2,'helivanta',$3,$4,$5,$6,$7,$8,$9,$10,'processing')`, c.Scope.CommandID, c.Scope.OrgID, c.Scope.MachineSubject, i.ActorSubject, i.Subject,
-				c.Scope.ProviderOrgID, c.Scope.ProviderProjectID, i.StaffID, i.ExpectedStaffVersion, i.Reason); err != nil {
+			if out, err = insertStaffUnlock(ctx, tx, c, "processing"); err != nil {
 				return err
 			}
-			out = c
-			out.State = "processing"
 			return appendAudit(ctx, tx, event)
 		case err != nil:
 			return err
@@ -114,13 +112,12 @@ func (s *Store) ClaimStaffAccountUnlock(ctx context.Context, c StaffAccountUnloc
 			out, prior = existing, existing.State
 			return nil
 		}
-		tag, err := tx.Exec(ctx, `UPDATE staff_account_unlock_commands SET state='processing',updated_at=clock_timestamp()
- WHERE id=$1 AND org_id=$2 AND (state='unavailable' OR (state='processing' AND updated_at < clock_timestamp() - interval '1 minute'))`, c.Scope.CommandID, c.Scope.OrgID)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() != 1 {
+		// A stale command is never reclaimed for another native write.
+		if existing.Stale {
 			return ErrConflict
+		}
+		if err = reclaimStaffUnlock(ctx, tx, c); err != nil {
+			return err
 		}
 		out, prior = existing, existing.State
 		out.State = "processing"
@@ -138,9 +135,7 @@ func (s *Store) RecordStaffAccountUnlock(ctx context.Context, c StaffAccountUnlo
 	if err := staffUnlockShape(c, event, state); err != nil {
 		return StaffAccountUnlockCommand{}, err
 	}
-	n, parseErr := strconv.ParseUint(sequence, 10, 64)
-	if (state == "completed") != (parseErr == nil && n > 0 && strconv.FormatUint(n, 10) == sequence) ||
-		(state != "completed" && sequence != "") || (!StaffAccountUnlockFinal(state) && state != "unavailable") {
+	if !staffUnlockOutcome(state, sequence) {
 		return StaffAccountUnlockCommand{}, ErrConflict
 	}
 	var out StaffAccountUnlockCommand
@@ -152,6 +147,90 @@ func (s *Store) RecordStaffAccountUnlock(ctx context.Context, c StaffAccountUnlo
 		}
 		if tag.RowsAffected() != 1 {
 			return ErrConflict
+		}
+		if out, err = readExactStaffUnlock(ctx, tx, c, ""); err != nil {
+			return err
+		}
+		return appendAudit(ctx, tx, event)
+	})
+	if err != nil {
+		return StaffAccountUnlockCommand{}, err
+	}
+	return out, nil
+}
+
+func staffUnlockOutcome(state, sequence string) bool {
+	n, err := strconv.ParseUint(sequence, 10, 64)
+	return (state == "completed") == (err == nil && n > 0 && strconv.FormatUint(n, 10) == sequence) &&
+		(state == "completed" || sequence == "") && (StaffAccountUnlockFinal(state) || state == "unavailable")
+}
+
+// insertStaffUnlock never carries native evidence: completed is never inserted.
+func insertStaffUnlock(ctx context.Context, tx pgx.Tx, c StaffAccountUnlockCommand, state string) (StaffAccountUnlockCommand, error) {
+	i := c.Input
+	if _, err := tx.Exec(ctx, `INSERT INTO staff_account_unlock_commands(id,org_id,product_key,machine_subject,actor_subject,target_subject,provider_org_id,provider_project_id,staff_id,staff_version,reason,state)
+ VALUES($1,$2,'helivanta',$3,$4,$5,$6,$7,$8,$9,$10,$11)`, c.Scope.CommandID, c.Scope.OrgID, c.Scope.MachineSubject, i.ActorSubject, i.Subject,
+		c.Scope.ProviderOrgID, c.Scope.ProviderProjectID, i.StaffID, i.ExpectedStaffVersion, i.Reason, state); err != nil {
+		return StaffAccountUnlockCommand{}, err
+	}
+	out := c
+	out.State = state
+	return out, nil
+}
+
+// reclaimStaffUnlock takes an unavailable or abandoned processing command; a
+// fresh concurrent claim is ErrConflict.
+func reclaimStaffUnlock(ctx context.Context, tx pgx.Tx, c StaffAccountUnlockCommand) error {
+	tag, err := tx.Exec(ctx, `UPDATE staff_account_unlock_commands SET state='processing',updated_at=clock_timestamp()
+ WHERE id=$1 AND org_id=$2 AND (state='unavailable' OR (state='processing' AND updated_at < clock_timestamp() - interval '1 minute'))`, c.Scope.CommandID, c.Scope.OrgID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrConflict
+	}
+	return nil
+}
+
+// DecideStaffAccountUnlock records an outcome known without sending a native
+// unlock (not_locked, rejected, or completed confirmed by readback). A new
+// command is inserted already final, so a processing row always means a native
+// unlock may have been sent. completed is only accepted for a retained claim.
+func (s *Store) DecideStaffAccountUnlock(ctx context.Context, c StaffAccountUnlockCommand, state, sequence string, event audit.Event) (StaffAccountUnlockCommand, error) {
+	if err := staffUnlockShape(c, event, state); err != nil {
+		return StaffAccountUnlockCommand{}, err
+	}
+	if !StaffAccountUnlockFinal(state) || !staffUnlockOutcome(state, sequence) {
+		return StaffAccountUnlockCommand{}, ErrConflict
+	}
+	var out StaffAccountUnlockCommand
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockStaffIdentityScope(ctx, tx, StaffIdentityCommand{OrgID: c.Scope.OrgID, ProductKey: c.Scope.ProductKey, MachineSubject: c.Scope.MachineSubject,
+			ProviderOrgID: c.Scope.ProviderOrgID, ProviderProjectID: c.Scope.ProviderProjectID}); err != nil {
+			return err
+		}
+		existing, err := readExactStaffUnlock(ctx, tx, c, " FOR UPDATE")
+		switch {
+		case errors.Is(err, ErrNotFound):
+			if state == "completed" {
+				return ErrConflict
+			}
+			if out, err = insertStaffUnlock(ctx, tx, c, state); err != nil {
+				return err
+			}
+			return appendAudit(ctx, tx, event)
+		case err != nil:
+			return err
+		case StaffAccountUnlockFinal(existing.State):
+			out = existing
+			return nil
+		}
+		if err = reclaimStaffUnlock(ctx, tx, c); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `UPDATE staff_account_unlock_commands SET state=$3,native_sequence=nullif($4,''),updated_at=clock_timestamp()
+ WHERE id=$1 AND org_id=$2 AND state='processing'`, c.Scope.CommandID, c.Scope.OrgID, state, sequence); err != nil {
+			return err
 		}
 		if out, err = readExactStaffUnlock(ctx, tx, c, ""); err != nil {
 			return err
