@@ -255,3 +255,55 @@ func TestStaffAccountUnlockConcurrentClaimNeverWritesTwice(t *testing.T) {
 	require.Equal(t, "completed", got.Result)
 	require.Equal(t, int32(1), source.writes.Load())
 }
+
+func TestStaffAccountLockStateReadsWithoutWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   string
+		readErr error
+		locked  bool
+		err     error
+	}{
+		{"locked", "locked", nil, true, nil},
+		{"active", "active", nil, false, nil},
+		{"initial", "initial", nil, false, nil},
+		{"locked_owner", "locked", zitadel.ErrRecoveryTargetIneligible, true, nil},
+		{"other_organisation", "", zitadel.ErrIdentityMissing, false, ErrNotFound},
+		{"unavailable", "", zitadel.ErrIdentityUnavailable, false, ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &lockStateSource{state: tc.state, err: tc.readErr}
+			svc, pool, tenant, in, _ := unlockFixture(t, &unlockSource{states: []string{"locked"}})
+			svc.staffUnlockSource = source
+			got, err := svc.ReadStaffAccountLockState(unlockCtx(t), product("helivanta"), tenant, in.ActorSubject, in.Subject)
+			require.ErrorIs(t, err, tc.err)
+			if tc.err == nil {
+				require.Equal(t, customercontract.StaffAccountLockState{Subject: in.Subject, Locked: tc.locked}, got)
+				var n int
+				require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM audit_events WHERE target=$1 AND action='staff.account.lock_state.read' AND outcome='success'`, in.Subject).Scan(&n))
+				require.Positive(t, n)
+			}
+			require.Zero(t, source.writes.Load())
+		})
+	}
+	svc, _, tenant, in, _ := unlockFixture(t, &unlockSource{states: []string{"locked"}})
+	_, err := svc.ReadStaffAccountLockState(unlockCtx(t), product("mark8ly"), tenant, in.ActorSubject, in.Subject)
+	require.ErrorIs(t, err, ErrNotFound)
+	_, err = svc.ReadStaffAccountLockState(unlockCtx(t), product("helivanta"), tenant, in.ActorSubject, "../other")
+	require.ErrorIs(t, err, ErrInvalid)
+}
+
+// lockStateSource returns its state alongside err, as the Zitadel adapter does for an ineligible member.
+type lockStateSource struct {
+	state  string
+	err    error
+	writes atomic.Int32
+}
+
+func (l *lockStateSource) StaffAccountLockState(context.Context, string, string) (zitadel.StaffAccountState, error) {
+	return zitadel.StaffAccountState{State: l.state, Sequence: "41"}, l.err
+}
+func (l *lockStateSource) UnlockStaffAccount(context.Context, string, string) (zitadel.StaffAccountState, error) {
+	l.writes.Add(1)
+	return zitadel.StaffAccountState{}, zitadel.ErrIdentityUnavailable
+}

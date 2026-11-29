@@ -65,3 +65,40 @@ func TestUnlockAccountRoutesTheExactIntentAndMapsOwnerAnswers(t *testing.T) {
 		t.Fatal("actor must match the scope")
 	}
 }
+
+func TestAccountLockStateReadsTheExactAccountRoute(t *testing.T) {
+	tenant := uuid.New()
+	route := "/v1/orgs/" + tenant.String() + "/staff-accounts/ordinary-staff/lock-state"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		locked bool
+		err    error
+	}{
+		{"locked", 200, `{"subject":"ordinary-staff","locked":true}`, true, nil},
+		{"active", 200, `{"subject":"ordinary-staff","locked":false}`, false, nil},
+		{"other_org", 404, `{"error":"not found"}`, false, ErrNotFound},
+		{"unavailable", 503, `{"error":"x"}`, false, ErrUnavailable},
+		{"other_subject", 200, `{"subject":"someone-else","locked":true}`, false, ErrProtocol},
+		{"extra_field", 200, `{"subject":"ordinary-staff","locked":true,"email":"x"}`, false, ErrProtocol},
+		{"missing_flag", 200, `{"subject":"ordinary-staff"}`, false, ErrProtocol},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := mfaClient(t, func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet || req.URL.Path != route || req.URL.RawQuery != "actor_subject=tenant-admin" || req.ContentLength != 0 {
+					t.Fatal("wrong lock-state route")
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})
+			locked, err := c.AccountLockState(t.Context(), tenant, "tenant-admin", "ordinary-staff")
+			if !errors.Is(err, tc.err) || locked != tc.locked {
+				t.Fatalf("got %v %v", locked, err)
+			}
+		})
+	}
+	c := mfaClient(t, func(*http.Request) (*http.Response, error) { t.Fatal("must not call"); return nil, nil })
+	if _, err := c.AccountLockState(t.Context(), tenant, "tenant-admin", "../escape"); !errors.Is(err, ErrInvalid) {
+		t.Fatal("subject must be a native id")
+	}
+}

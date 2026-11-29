@@ -29,6 +29,7 @@ func (d Deps) registerRoutes(g *gin.RouterGroup) {
 	g.POST("/orgs/:id/staff-mfa-recoveries/:commandId/cancel", d.cancelStaffMFARecovery)
 	g.GET("/orgs/:id/staff-account-unlocks/:commandId", d.getStaffAccountUnlock)
 	g.PUT("/orgs/:id/staff-account-unlocks/:commandId", d.unlockStaffAccount)
+	g.GET("/orgs/:id/staff-accounts/:subject/lock-state", d.getStaffAccountLockState)
 	g.GET("/orgs/:id/staff-identities/:commandId", d.getStaffIdentity)
 	g.GET("/orgs/:id/staff-identities/:commandId/history", d.getStaffIdentityHistory)
 	g.GET("/orgs/:id/staff-identities/:commandId/recovery", d.getStaffIdentityRecovery)

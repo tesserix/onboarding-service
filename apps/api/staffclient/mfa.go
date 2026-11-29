@@ -26,6 +26,11 @@ func (c *Client) ownerCommand(ctx context.Context, s Scope, collection, method, 
 	if c == nil || c.product != "helivanta" || !s.valid() {
 		return ErrInvalid
 	}
+	return c.ownerPath(ctx, method, "/v1/orgs/"+s.TenantID.String()+collection+s.CommandID.String()+suffix, in, out)
+}
+
+// ownerPath sends one private Helivanta Staff request to an exact owner path.
+func (c *Client) ownerPath(ctx context.Context, method, route string, in, out any) error {
 	var body []byte
 	var err error
 	if in != nil {
@@ -38,7 +43,7 @@ func (c *Client) ownerCommand(ctx context.Context, s Scope, collection, method, 
 	if err != nil || token == "" || len(token) > 32768 || strings.ContainsAny(token, "\r\n") {
 		return ErrUnavailable
 	}
-	path := c.endpoint + "/v1/orgs/" + s.TenantID.String() + collection + s.CommandID.String() + suffix
+	path := c.endpoint + route
 	req, err := http.NewRequestWithContext(ctx, method, path, bytes.NewReader(body))
 	if err != nil {
 		return ErrInvalid

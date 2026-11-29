@@ -59,7 +59,7 @@ func TestStaffAccountLockStateReadsOnlyThisOrganisationsOrdinaryAccount(t *testi
 		{"active", unlockUser("USER_STATE_ACTIVE", "899", "org"), unlockMembers, "active", nil},
 		{"other_organisation", unlockUser("USER_STATE_LOCKED", "899", "other-org"), unlockMembers, "", ErrIdentityMissing},
 		{"machine", `{"user":{"userId":"user","state":"USER_STATE_ACTIVE","details":{"sequence":"1","resourceOwner":"org"},"machine":{}}}`, unlockMembers, "", ErrIdentityMissing},
-		{"owner", unlockUser("USER_STATE_LOCKED", "899", "org"), `{"details":{"totalResult":"1","processedSequence":"704"},"result":[{"userId":"user","roles":["ORG_OWNER"]}]}`, "", ErrRecoveryTargetIneligible},
+		{"owner", unlockUser("USER_STATE_LOCKED", "899", "org"), `{"details":{"totalResult":"1","processedSequence":"704"},"result":[{"userId":"user","roles":["ORG_OWNER"]}]}`, "locked", ErrRecoveryTargetIneligible},
 		{"unknown_state", unlockUser("USER_STATE_SUSPEND", "899", "org"), unlockMembers, "", ErrIdentityUnavailable},
 		{"no_revision", unlockUser("USER_STATE_LOCKED", "0", "org"), unlockMembers, "", ErrIdentityUnavailable},
 	} {
@@ -70,8 +70,8 @@ func TestStaffAccountLockStateReadsOnlyThisOrganisationsOrdinaryAccount(t *testi
 				require.ErrorIs(t, err, tc.err)
 			} else {
 				require.NoError(t, err)
-				require.Equal(t, tc.state, got.State)
 			}
+			require.Equal(t, tc.state, got.State)
 			require.Zero(t, writes.Load(), "a state read never writes")
 		})
 	}

@@ -49,3 +49,21 @@ func TestStaffAccountUnlockReceiptHasOnlyTheFourResults(t *testing.T) {
 		require.ErrorIs(t, json.Unmarshal([]byte(raw), &receipt), ErrInvalid)
 	}
 }
+
+func TestStaffAccountLockStateIsStrictAndAllowsUnlocked(t *testing.T) {
+	var state StaffAccountLockState
+	for _, raw := range []string{`{"subject":"ordinary-staff","locked":true}`, `{"subject":"ordinary-staff","locked":false}`} {
+		require.NoError(t, json.Unmarshal([]byte(raw), &state))
+	}
+	require.False(t, state.Locked)
+	for _, raw := range []string{
+		`{"subject":"ordinary-staff"}`,
+		`{"locked":true}`,
+		`{"subject":"ordinary-staff","locked":null}`,
+		`{"subject":"../other","locked":true}`,
+		`{"subject":"ordinary-staff","locked":true,"email":"x"}`,
+		`{"subject":"ordinary-staff","locked":true,"locked":false}`,
+	} {
+		require.ErrorIs(t, json.Unmarshal([]byte(raw), &state), ErrInvalid, raw)
+	}
+}

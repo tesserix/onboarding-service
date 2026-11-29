@@ -43,6 +43,12 @@ func fixtureMFAHandler(next http.Handler, enabled bool) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Account lock state (helivanta#855): GET only, native tenants only.
+		if len(parts) == 7 && parts[0] == "" && parts[1] == "v1" && parts[2] == "orgs" && parts[4] == "staff-accounts" && parts[6] == "lock-state" &&
+			r.Method == http.MethodGet && (parts[3] == fixtureMFAHospitalTenant || parts[3] == fixtureMFAPharmacyTenant) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if len(parts) != 6 && len(parts) != 7 {
 			http.NotFound(w, r)
 			return

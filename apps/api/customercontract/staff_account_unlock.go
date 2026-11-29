@@ -3,8 +3,11 @@ package customercontract
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"unicode/utf8"
 )
+
+var staffSubject = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
 
 // StaffAccountUnlockInput is the body of PUT /internal/v1/orgs/:id/staff-account-unlocks/:commandId.
 // The tenant and command id come from the path; Helivanta IAM decides authority (helivanta#855).
@@ -63,5 +66,30 @@ func (in *StaffAccountUnlockReceipt) UnmarshalJSON(raw []byte) error {
 		return ErrInvalid
 	}
 	*in = StaffAccountUnlockReceipt(out)
+	return nil
+}
+
+// StaffAccountLockState answers GET /v1/orgs/:id/staff-accounts/:subject/lock-state:
+// whether the native account is USER_STATE_LOCKED now (helivanta#855).
+type StaffAccountLockState struct {
+	Subject string `json:"subject" pattern:"^[A-Za-z0-9_-]{1,200}$" required:"true"`
+	Locked  bool   `json:"locked" required:"true"`
+}
+
+// Validate skips the tagged-field zero check: locked=false is a valid answer.
+func (in StaffAccountLockState) Validate() error {
+	if !staffSubject.MatchString(in.Subject) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func (in *StaffAccountLockState) UnmarshalJSON(raw []byte) error {
+	type wire StaffAccountLockState
+	var out wire
+	if !utf8.Valid(raw) || strictProjectionObject(raw, reflect.TypeFor[wire]()) != nil || json.Unmarshal(raw, &out) != nil || StaffAccountLockState(out).Validate() != nil {
+		return ErrInvalid
+	}
+	*in = StaffAccountLockState(out)
 	return nil
 }

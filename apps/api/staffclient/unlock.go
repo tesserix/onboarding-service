@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/google/uuid"
 	"github.com/tesserix/onboarding-service/api/customercontract"
 )
 
@@ -33,4 +34,23 @@ func (c *Client) unlockReceipt(ctx context.Context, s Scope, method, suffix stri
 		return customercontract.StaffAccountUnlockReceipt{}, ErrProtocol
 	}
 	return out, nil
+}
+
+// AccountLockState reports whether the tenant's native account subject is
+// locked now. It is keyed by the account, not by a creation command, and never
+// writes. A missing, machine or other organisation's account is ErrNotFound.
+func (c *Client) AccountLockState(ctx context.Context, tenant uuid.UUID, actor, subject string) (bool, error) {
+	var out customercontract.StaffAccountLockState
+	if c == nil || c.product != "helivanta" || tenant == uuid.Nil || tenant.Variant() != uuid.RFC4122 || !idPattern.MatchString(actor) ||
+		(customercontract.StaffAccountLockState{Subject: subject}).Validate() != nil {
+		return false, ErrInvalid
+	}
+	query := url.Values{"actor_subject": {actor}}
+	if err := c.ownerPath(ctx, http.MethodGet, "/v1/orgs/"+tenant.String()+"/staff-accounts/"+subject+"/lock-state?"+query.Encode(), nil, &out); err != nil {
+		return false, err
+	}
+	if out.Subject != subject {
+		return false, ErrProtocol
+	}
+	return out.Locked, nil
 }

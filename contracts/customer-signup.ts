@@ -130,3 +130,6 @@ export type StaffAccountUnlockInput = z.infer<typeof StaffAccountUnlockInputCont
 export const StaffAccountUnlockReceiptContract = z.object({"commandId":z.string().uuid().min(1).regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")),"result":z.enum(["completed","not_locked","rejected","unavailable"])}).strict();
 export type StaffAccountUnlockReceipt = z.infer<typeof StaffAccountUnlockReceiptContract>;
 
+export const StaffAccountLockStateContract = z.object({"subject":z.string().min(1).regex(new RegExp("^[A-Za-z0-9_-]{1,200}$")),"locked":z.boolean()}).strict();
+export type StaffAccountLockState = z.infer<typeof StaffAccountLockStateContract>;
+

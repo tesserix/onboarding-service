@@ -72,6 +72,7 @@ const (
 	ActionStaffMFARead            Action = "staff.mfa.recovery.read"
 	ActionStaffAccountUnlock      Action = "staff.account.unlock"
 	ActionStaffAccountUnlockRead  Action = "staff.account.unlock.read"
+	ActionStaffAccountLockRead    Action = "staff.account.lock_state.read"
 	ActionStaffRecoveryRead       Action = "staff.identity.recovery.read"
 	ActionStaffRecoveryPropose    Action = "staff.identity.recovery.propose"
 	ActionStaffRecoveryDecide     Action = "staff.identity.recovery.decide"
@@ -120,6 +121,7 @@ var policy = map[Action]rule{
 	ActionStaffMFARead:            {orgScope: true, product: true},
 	ActionStaffAccountUnlock:      {write: true, orgScope: true, product: true},
 	ActionStaffAccountUnlockRead:  {orgScope: true, product: true},
+	ActionStaffAccountLockRead:    {orgScope: true, product: true},
 	ActionStaffRecoveryRead:       {orgScope: true, console: true},
 	ActionStaffRecoveryPropose:    {write: true, orgScope: true, console: true},
 	ActionStaffRecoveryDecide:     {write: true, orgScope: true, console: true},

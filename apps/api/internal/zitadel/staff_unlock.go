@@ -37,7 +37,7 @@ func (c *Client) unlockClient(ctx context.Context) (*http.Client, string, error)
 
 // StaffAccountLockState reads the account in org. A user owned by another
 // organisation is ErrIdentityMissing, never disclosed; a non-ordinary member
-// (owner/manager) is ErrRecoveryTargetIneligible, as for authenticator reset.
+// (owner/manager) is ErrRecoveryTargetIneligible with its state, as for reset.
 func (c *Client) StaffAccountLockState(ctx context.Context, org, subject string) (_ StaffAccountState, result error) {
 	stage := "configuration"
 	defer func() {
@@ -68,7 +68,10 @@ func (c *Client) StaffAccountLockState(ctx context.Context, org, subject string)
 		return StaffAccountState{}, ErrIdentityUnavailable
 	}
 	stage = "member_proof"
-	if err = ordinaryRecoveryOrgMember(members, subject); err != nil {
+	if err = ordinaryRecoveryOrgMember(members, subject); errors.Is(err, ErrRecoveryTargetIneligible) {
+		// The state is still reported; only the unlock refuses an owner or manager.
+		return state, err
+	} else if err != nil {
 		return StaffAccountState{}, err
 	}
 	return state, nil
