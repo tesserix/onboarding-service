@@ -111,4 +111,22 @@ func TestStaffAccountUnlockDecidedWithoutWriteIsInsertedFinal(t *testing.T) {
 	again, err := app.DecideStaffAccountUnlock(t.Context(), command, "rejected", "", unlockEvent(command, "rejected"))
 	require.NoError(t, err)
 	require.Equal(t, "not_locked", again.State, "a decided command is final")
+
+	stale := command
+	stale.Scope.CommandID = uuid.Must(uuid.NewV7())
+	claimed, _, err := app.ClaimStaffAccountUnlock(t.Context(), stale, unlockEvent(stale, "claim"))
+	require.NoError(t, err)
+	_, err = app.RecordStaffAccountUnlock(t.Context(), claimed, "unavailable", "", unlockEvent(stale, "unavailable"))
+	require.NoError(t, err)
+	for _, q := range []string{`ALTER TABLE staff_account_unlock_commands DISABLE TRIGGER staff_account_unlock_command_guard`,
+		`UPDATE staff_account_unlock_commands SET created_at=clock_timestamp()-interval '11 minutes' WHERE id='` + stale.Scope.CommandID.String() + `'`,
+		`ALTER TABLE staff_account_unlock_commands ENABLE TRIGGER staff_account_unlock_command_guard`} {
+		_, err = s.pool.Exec(t.Context(), q)
+		require.NoError(t, err)
+	}
+	_, _, err = app.ClaimStaffAccountUnlock(t.Context(), stale, unlockEvent(stale, "claim"))
+	require.ErrorIs(t, err, ErrConflict, "a stale command is never reclaimed for a native write")
+	rejected, err := app.DecideStaffAccountUnlock(t.Context(), stale, "rejected", "", unlockEvent(stale, "rejected"))
+	require.NoError(t, err)
+	require.Equal(t, "rejected", rejected.State)
 }
