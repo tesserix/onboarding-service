@@ -53,8 +53,10 @@ reads the account again: still locked unlocks again; active is `completed`,
 confirmed by that readback, because the earlier attempt may have cleared the
 lock before its acknowledgement was lost.
 
-A `processing` or `unavailable` row always means a native unlock may have been
-sent: the claim is taken only immediately before the unlock call. An outcome
+Immediately before the unlock request the owner commits `native_unlock_sent_at`
+on the claimed command. A retry answers `completed` from an active readback only
+when that marker is set; without it nothing was sent, so an active account is
+`not_locked`. A `completed` row requires the marker (database check). An outcome
 known without a native write (`not_locked`, an owner/manager `rejected`) is
 inserted already final in one transaction, so a lost record leaves no row and
 a retry reads the account afresh rather than mistaking it for a sent unlock.
@@ -79,10 +81,10 @@ sequence. Only `processing` and `unavailable` rows change. A decided row is
 final, enforced by trigger, and the application role cannot update request
 columns or delete rows.
 
-Audit events are `staff.account.unlock.claim`, `.completed`, `.not_locked`,
+Audit events are `staff.account.unlock.claim`, `.sent`, `.completed`, `.not_locked`,
 `.rejected`, `.unavailable` and `.read`, carrying only `actor_subject`. The
 reason is never in audit detail, logs or a receipt. Unavailable paths log only
-their stage (`native_read`, `claim`, `unlock`, `record`, or the Zitadel stage
+their stage (`native_read`, `decide`, `claim`, `mark_sent`, `unlock`, `record`, or the Zitadel stage
 `user_read`, `member_read`, `unlock`, `acknowledgement`, `readback`).
 
 ## Lock state on the staff read

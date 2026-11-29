@@ -54,6 +54,12 @@ func TestStaffAccountUnlockApplicationRoleRunsLifecycleButCannotRewriteHistory(t
 	require.Equal(t, "unavailable", prior)
 	_, err = app.RecordStaffAccountUnlock(t.Context(), claimed, "completed", "", unlockEvent(command, "completed"))
 	require.ErrorIs(t, err, ErrConflict, "completion needs native evidence")
+	_, err = app.RecordStaffAccountUnlock(t.Context(), claimed, "completed", "42", unlockEvent(command, "completed"))
+	var unsent *pgconn.PgError
+	require.ErrorAs(t, err, &unsent, "completed needs the sent marker")
+	require.Equal(t, "23514", unsent.Code)
+	require.NoError(t, app.MarkStaffAccountUnlockSent(t.Context(), claimed, unlockEvent(command, "sent")))
+	require.NoError(t, app.MarkStaffAccountUnlockSent(t.Context(), claimed, unlockEvent(command, "sent")), "a resend keeps the marker")
 	done, err := app.RecordStaffAccountUnlock(t.Context(), claimed, "completed", "42", unlockEvent(command, "completed"))
 	require.NoError(t, err)
 	require.Equal(t, "42", done.NativeSequence)
@@ -76,6 +82,10 @@ func TestStaffAccountUnlockApplicationRoleRunsLifecycleButCannotRewriteHistory(t
 		require.ErrorAs(t, err, &denied)
 		require.Equal(t, "42501", denied.Code)
 	}
+	_, err = pool.Exec(t.Context(), `UPDATE staff_account_unlock_commands SET native_unlock_sent_at=clock_timestamp() WHERE id=$1`, command.Scope.CommandID)
+	var moved *pgconn.PgError
+	require.ErrorAs(t, err, &moved)
+	require.Equal(t, "23514", moved.Code, "the sent marker is set once")
 	_, err = pool.Exec(t.Context(), `UPDATE staff_account_unlock_commands SET state='processing',native_sequence=NULL WHERE id=$1`, command.Scope.CommandID)
 	var illegal *pgconn.PgError
 	require.ErrorAs(t, err, &illegal)

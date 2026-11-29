@@ -22,6 +22,9 @@ type StaffAccountUnlockCommand struct {
 	// Stale is a command first claimed over 10 minutes ago: it must never send
 	// another native unlock, so a late resend cannot become a standing unlock.
 	Stale bool
+	// NativeUnlockSent is committed immediately before the native unlock
+	// request; without it nothing was sent.
+	NativeUnlockSent bool
 }
 
 func (StaffAccountUnlockCommand) String() string   { return "[redacted staff account unlock command]" }
@@ -32,13 +35,13 @@ func StaffAccountUnlockFinal(state string) bool {
 	return state == "completed" || state == "not_locked" || state == "rejected"
 }
 
-const staffUnlockColumns = `machine_subject,actor_subject,target_subject,provider_org_id,provider_project_id,staff_id,staff_version,reason,state,coalesce(native_sequence,''),created_at < clock_timestamp() - interval '10 minutes'`
+const staffUnlockColumns = `machine_subject,actor_subject,target_subject,provider_org_id,provider_project_id,staff_id,staff_version,reason,state,coalesce(native_sequence,''),native_unlock_sent_at IS NOT NULL,created_at < clock_timestamp() - interval '10 minutes'`
 
 func scanStaffUnlock(row pgx.Row, scope StaffIdentityScope) (StaffAccountUnlockCommand, error) {
 	out := StaffAccountUnlockCommand{Scope: scope}
 	var staff uuid.UUID
 	err := row.Scan(&out.Scope.MachineSubject, &out.Input.ActorSubject, &out.Input.Subject, &out.Scope.ProviderOrgID, &out.Scope.ProviderProjectID,
-		&staff, &out.Input.ExpectedStaffVersion, &out.Input.Reason, &out.State, &out.NativeSequence, &out.Stale)
+		&staff, &out.Input.ExpectedStaffVersion, &out.Input.Reason, &out.State, &out.NativeSequence, &out.NativeUnlockSent, &out.Stale)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StaffAccountUnlockCommand{}, ErrNotFound
 	}
@@ -224,6 +227,9 @@ func (s *Store) DecideStaffAccountUnlock(ctx context.Context, c StaffAccountUnlo
 		case StaffAccountUnlockFinal(existing.State):
 			out = existing
 			return nil
+		case state == "completed" && !existing.NativeUnlockSent:
+			// An active readback is this command's unlock only if one was sent.
+			return ErrConflict
 		}
 		if err = reclaimStaffUnlock(ctx, tx, c); err != nil {
 			return err
@@ -241,6 +247,25 @@ func (s *Store) DecideStaffAccountUnlock(ctx context.Context, c StaffAccountUnlo
 		return StaffAccountUnlockCommand{}, err
 	}
 	return out, nil
+}
+
+// MarkStaffAccountUnlockSent commits, before the native request, that this
+// claimed command is about to send an unlock. It is set once and kept on resend.
+func (s *Store) MarkStaffAccountUnlockSent(ctx context.Context, c StaffAccountUnlockCommand, event audit.Event) error {
+	if err := staffUnlockShape(c, event, "sent"); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE staff_account_unlock_commands SET native_unlock_sent_at=coalesce(native_unlock_sent_at,clock_timestamp()),updated_at=clock_timestamp()
+ WHERE id=$1 AND org_id=$2 AND state='processing'`, c.Scope.CommandID, c.Scope.OrgID)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrConflict
+		}
+		return appendAudit(ctx, tx, event)
+	})
 }
 
 // ReadStaffAccountUnlock is the initiating actor's exact receipt read.

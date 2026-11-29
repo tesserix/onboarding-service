@@ -384,3 +384,70 @@ func TestStaffAccountUnlockStaleCommandNeverSendsAnotherUnlock(t *testing.T) {
 		})
 	}
 }
+
+// failUnlockWrite makes writes matching cond (SQL over NEW) fail for this tenant.
+func failUnlockWrite(t *testing.T, pool *pgxpool.Pool, tenant uuid.UUID, cond string) func() {
+	t.Helper()
+	name := "fail_write_" + strings.ReplaceAll(tenant.String(), "-", "")
+	_, err := pool.Exec(t.Context(), `CREATE FUNCTION `+name+`() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+ IF NEW.org_id='`+tenant.String()+`' AND (`+cond+`) THEN RAISE EXCEPTION 'injected crash'; END IF; RETURN NEW; END $$`)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), `CREATE TRIGGER `+name+` BEFORE INSERT OR UPDATE ON staff_account_unlock_commands FOR EACH ROW EXECUTE FUNCTION `+name+`()`)
+	require.NoError(t, err)
+	drop := func() {
+		_, _ = pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS `+name+` ON staff_account_unlock_commands`)
+		_, _ = pool.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+name+`()`)
+	}
+	t.Cleanup(drop)
+	return drop
+}
+
+func ageUnlockClaim(t *testing.T, pool *pgxpool.Pool, command uuid.UUID) {
+	t.Helper()
+	for _, q := range []string{`ALTER TABLE staff_account_unlock_commands DISABLE TRIGGER staff_account_unlock_command_guard`,
+		`UPDATE staff_account_unlock_commands SET updated_at=clock_timestamp()-interval '2 minutes' WHERE id='` + command.String() + `'`,
+		`ALTER TABLE staff_account_unlock_commands ENABLE TRIGGER staff_account_unlock_command_guard`} {
+		_, err := pool.Exec(t.Context(), q)
+		require.NoError(t, err)
+	}
+}
+
+func TestStaffAccountUnlockCompletedByReadbackNeedsTheSentMarker(t *testing.T) {
+	t.Run("crash_after_claim_before_send", func(t *testing.T) {
+		source := &unlockSource{states: []string{"locked"}}
+		svc, pool, tenant, in, _ := unlockFixture(t, source)
+		command := uuid.Must(uuid.NewV7())
+		// The claim commits; the process dies before it can record sending the unlock.
+		restore := failUnlockWrite(t, pool, tenant, `NEW.native_unlock_sent_at IS NOT NULL OR NEW.state<>'processing'`)
+		_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+		require.ErrorIs(t, err, ErrUnavailable)
+		restore()
+		require.Zero(t, source.writes.Load(), "nothing was sent")
+		ageUnlockClaim(t, pool, command)
+		source.states = []string{"active"}
+		got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+		require.NoError(t, err)
+		require.Equal(t, "not_locked", got.Result)
+		require.Zero(t, source.writes.Load())
+	})
+	t.Run("crash_after_send", func(t *testing.T) {
+		source := &unlockSource{states: []string{"locked"}, unlockErr: zitadel.ErrIdentityUnavailable}
+		svc, pool, tenant, in, _ := unlockFixture(t, source)
+		command := uuid.Must(uuid.NewV7())
+		// The unlock is sent; the process dies before recording any outcome.
+		restore := failUnlockWrite(t, pool, tenant, `NEW.state<>'processing'`)
+		_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+		require.ErrorIs(t, err, ErrUnavailable)
+		restore()
+		require.Equal(t, int32(1), source.writes.Load())
+		var sent bool
+		require.NoError(t, pool.QueryRow(t.Context(), `SELECT native_unlock_sent_at IS NOT NULL FROM staff_account_unlock_commands WHERE id=$1`, command).Scan(&sent))
+		require.True(t, sent)
+		ageUnlockClaim(t, pool, command)
+		source.states = []string{"active"}
+		got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+		require.NoError(t, err)
+		require.Equal(t, "completed", got.Result)
+		require.Equal(t, int32(1), source.writes.Load())
+	})
+}

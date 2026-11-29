@@ -94,9 +94,9 @@ func (s *Service) UnlockStaffAccount(ctx context.Context, p authz.Principal, ten
 		// A command first claimed over 10 minutes ago never sends another unlock.
 		outcome = "rejected"
 	case account.State == "locked":
-	case retained && account.State == "active":
-		// An earlier claim of this command may have unlocked before its
-		// acknowledgement was lost; its readback is now the confirmation.
+	case retained && existing.NativeUnlockSent && account.State == "active":
+		// An earlier attempt sent the unlock and lost its acknowledgement;
+		// this readback is the confirmation. Without the marker nothing was sent.
 		outcome, sequence = "completed", account.Sequence
 	default:
 		outcome = "not_locked"
@@ -125,6 +125,10 @@ func (s *Service) UnlockStaffAccount(ctx context.Context, p authz.Principal, ten
 	}
 	if store.StaffAccountUnlockFinal(claimed.State) {
 		return staffUnlockReceipt(claimed), nil
+	}
+	stage = "mark_sent"
+	if err = s.store.MarkStaffAccountUnlockSent(ctx, claimed, staffUnlockEvent(ctx, scope, "sent")); err != nil {
+		return empty, ErrUnavailable
 	}
 	stage = "unlock"
 	proof, unlockErr := s.staffUnlockSource.UnlockStaffAccount(ctx, scope.ProviderOrgID, in.Subject)
