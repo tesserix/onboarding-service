@@ -83,6 +83,7 @@ type Service struct {
 	staffSource          StaffIdentitySource
 	staffMFAProduct      string
 	staffMFASource       StaffMFARecoverySource
+	staffUnlockSource    StaffAccountUnlockSource
 	staffRecoveryProject string
 	staffRecoverySource  StaffRecoveryOperatorSource
 	signupIdentity       *zitadel.Client

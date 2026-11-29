@@ -43,11 +43,18 @@ func fixtureMFAHandler(next http.Handler, enabled bool) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Account lock state (helivanta#855): GET only, native tenants only.
+		if len(parts) == 7 && parts[0] == "" && parts[1] == "v1" && parts[2] == "orgs" && parts[4] == "staff-accounts" && parts[6] == "lock-state" &&
+			r.Method == http.MethodGet && (parts[3] == fixtureMFAHospitalTenant || parts[3] == fixtureMFAPharmacyTenant) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if len(parts) != 6 && len(parts) != 7 {
 			http.NotFound(w, r)
 			return
 		}
-		if parts[0] != "" || parts[1] != "v1" || parts[2] != "orgs" || parts[4] != "staff-mfa-recoveries" || parts[3] != fixtureMFAHospitalTenant && parts[3] != fixtureMFAPharmacyTenant {
+		unlock := parts[4] == "staff-account-unlocks"
+		if parts[0] != "" || parts[1] != "v1" || parts[2] != "orgs" || parts[4] != "staff-mfa-recoveries" && !unlock || parts[3] != fixtureMFAHospitalTenant && parts[3] != fixtureMFAPharmacyTenant {
 			http.NotFound(w, r)
 			return
 		}
@@ -56,7 +63,8 @@ func fixtureMFAHandler(next http.Handler, enabled bool) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if len(parts) == 6 && (r.Method == http.MethodGet || r.Method == http.MethodPut) || len(parts) == 7 && r.Method == http.MethodPost && (parts[6] == "dispatch" || parts[6] == "cancel") {
+		// Account unlock (helivanta#855) has only the command and its read; no sub-resources.
+		if len(parts) == 6 && (r.Method == http.MethodGet || r.Method == http.MethodPut) || !unlock && len(parts) == 7 && r.Method == http.MethodPost && (parts[6] == "dispatch" || parts[6] == "cancel") {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -204,7 +204,7 @@ func newServiceWithFixturePool(t *testing.T) (*Service, *fakeIdentity, *store.St
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	for _, table := range []string{"staff_mfa_recovery_commands", "password_recovery_commands", "password_recovery_challenges", "account_discovery_challenges", "customer_signups", "idps", "domains", "org_products", "organizations", "products", "idempotency_keys"} {
+	for _, table := range []string{"staff_account_unlock_commands", "staff_mfa_recovery_commands", "password_recovery_commands", "password_recovery_challenges", "account_discovery_challenges", "customer_signups", "idps", "domains", "org_products", "organizations", "products", "idempotency_keys"} {
 		if _, err := pool.Exec(context.Background(), "DELETE FROM "+table); err != nil {
 			t.Fatalf("clean %s: %v", table, err)
 		}

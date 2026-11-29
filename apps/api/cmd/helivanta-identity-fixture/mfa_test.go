@@ -27,10 +27,12 @@ func TestFixtureMFAProvisioningAddsOnlyTwoCanonicalTenantScopes(t *testing.T) {
 
 func TestFixtureMFACommandsRequireSeparateExplicitOptInAndExactScope(t *testing.T) {
 	const base = "/v1/orgs/11111111-1111-7111-8111-111111111111/staff-mfa-recoveries/019f39c2-1738-7998-b5de-6d4214f614e0"
+	const lockState = "/v1/orgs/11111111-1111-7111-8111-111111111111/staff-accounts/native-staff/lock-state"
+	const unlock = "/v1/orgs/11111111-1111-7111-8111-111111111111/staff-account-unlocks/019f39c2-1738-7998-b5de-6d4214f614e0"
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	for _, enabled := range []bool{false, true} {
 		handler := fixtureMFAHandler(next, enabled)
-		for _, pair := range [][2]string{{"GET", "/v1/orgs/11111111-1111-1111-1111-111111111111/identity"}, {"GET", "/v1/orgs/22222222-2222-2222-2222-222222222222/identity"}, {"GET", "/v1/orgs/11111111-1111-7111-8111-111111111111/identity"}, {"GET", "/v1/orgs/22222222-2222-7222-8222-222222222222/identity"}, {"PUT", base}, {"GET", base}, {"POST", base + "/dispatch"}, {"POST", base + "/cancel"}, {"POST", "/internal/v1/customer-signups/staff-mfa-recovery/admit"}} {
+		for _, pair := range [][2]string{{"GET", "/v1/orgs/11111111-1111-1111-1111-111111111111/identity"}, {"GET", "/v1/orgs/22222222-2222-2222-2222-222222222222/identity"}, {"GET", "/v1/orgs/11111111-1111-7111-8111-111111111111/identity"}, {"GET", "/v1/orgs/22222222-2222-7222-8222-222222222222/identity"}, {"PUT", base}, {"GET", base}, {"POST", base + "/dispatch"}, {"POST", base + "/cancel"}, {"PUT", unlock}, {"GET", unlock}, {"GET", lockState}, {"POST", "/internal/v1/customer-signups/staff-mfa-recovery/admit"}} {
 			out := httptest.NewRecorder()
 			handler.ServeHTTP(out, httptest.NewRequest(pair[0], pair[1], nil))
 			want := 404
@@ -48,7 +50,7 @@ func TestFixtureMFACommandsRequireSeparateExplicitOptInAndExactScope(t *testing.
 				t.Fatal("legacy sample identifiers must not be used for native MFA commands")
 			}
 		}
-		for _, pair := range [][2]string{{"GET", "/v1/orgs/33333333-3333-4333-8333-333333333333/identity"}, {"POST", "/v1/orgs/11111111-1111-1111-1111-111111111111/identity"}, {"DELETE", base}, {"POST", base}, {"PUT", base + "/extra"}, {"GET", base + "/dispatch"}, {"POST", base + "/delete"}, {"PUT", "/v1/orgs/33333333-3333-4333-8333-333333333333/staff-mfa-recoveries/019f39c2-1738-7998-b5de-6d4214f614e0"}, {"PUT", "/v1/products"}, {"GET", "/internal/v1/customer-signups/staff-mfa-recovery/admit"}} {
+		for _, pair := range [][2]string{{"GET", "/v1/orgs/33333333-3333-4333-8333-333333333333/identity"}, {"POST", "/v1/orgs/11111111-1111-1111-1111-111111111111/identity"}, {"DELETE", base}, {"POST", base}, {"PUT", base + "/extra"}, {"GET", base + "/dispatch"}, {"POST", base + "/delete"}, {"POST", unlock + "/dispatch"}, {"POST", unlock + "/cancel"}, {"DELETE", unlock}, {"PUT", lockState}, {"POST", lockState}, {"GET", "/v1/orgs/22222222-2222-2222-2222-222222222222/staff-accounts/native-staff/lock-state"}, {"GET", "/v1/orgs/11111111-1111-7111-8111-111111111111/staff-accounts/native-staff"}, {"PUT", "/v1/orgs/22222222-2222-2222-2222-222222222222/staff-account-unlocks/019f39c2-1738-7998-b5de-6d4214f614e0"}, {"PUT", "/v1/orgs/33333333-3333-4333-8333-333333333333/staff-mfa-recoveries/019f39c2-1738-7998-b5de-6d4214f614e0"}, {"PUT", "/v1/products"}, {"GET", "/internal/v1/customer-signups/staff-mfa-recovery/admit"}} {
 			out := httptest.NewRecorder()
 			handler.ServeHTTP(out, httptest.NewRequest(pair[0], pair[1], nil))
 			if out.Code != 404 {
