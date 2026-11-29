@@ -70,6 +70,8 @@ const (
 	ActionStaffMFADispatch        Action = "staff.mfa.recovery.dispatch"
 	ActionStaffMFACancel          Action = "staff.mfa.recovery.cancel"
 	ActionStaffMFARead            Action = "staff.mfa.recovery.read"
+	ActionStaffAccountUnlock      Action = "staff.account.unlock"
+	ActionStaffAccountUnlockRead  Action = "staff.account.unlock.read"
 	ActionStaffRecoveryRead       Action = "staff.identity.recovery.read"
 	ActionStaffRecoveryPropose    Action = "staff.identity.recovery.propose"
 	ActionStaffRecoveryDecide     Action = "staff.identity.recovery.decide"
@@ -116,6 +118,8 @@ var policy = map[Action]rule{
 	ActionStaffMFADispatch:        {write: true, orgScope: true, product: true},
 	ActionStaffMFACancel:          {write: true, orgScope: true, product: true},
 	ActionStaffMFARead:            {orgScope: true, product: true},
+	ActionStaffAccountUnlock:      {write: true, orgScope: true, product: true},
+	ActionStaffAccountUnlockRead:  {orgScope: true, product: true},
 	ActionStaffRecoveryRead:       {orgScope: true, console: true},
 	ActionStaffRecoveryPropose:    {write: true, orgScope: true, console: true},
 	ActionStaffRecoveryDecide:     {write: true, orgScope: true, console: true},

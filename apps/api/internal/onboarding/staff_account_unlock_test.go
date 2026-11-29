@@ -1,0 +1,257 @@
+package onboarding
+
+import (
+	"bytes"
+	"context"
+	"log/slog"
+	"sync/atomic"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+	"github.com/tesserix/onboarding-service/api/customercontract"
+	"github.com/tesserix/onboarding-service/api/internal/authz"
+	"github.com/tesserix/onboarding-service/api/internal/store"
+	"github.com/tesserix/onboarding-service/api/internal/zitadel"
+)
+
+// unlockSource is a fake Zitadel: states are returned by successive reads (the
+// last repeats) and unlock answers with unlockErr; reads and writes are counted.
+type unlockSource struct {
+	states    []string
+	readErr   error
+	unlockErr error
+	reads     atomic.Int32
+	writes    atomic.Int32
+}
+
+func (u *unlockSource) StaffAccountLockState(_ context.Context, org, subject string) (zitadel.StaffAccountState, error) {
+	i := min(int(u.reads.Add(1))-1, len(u.states)-1)
+	if u.readErr != nil {
+		return zitadel.StaffAccountState{}, u.readErr
+	}
+	return zitadel.StaffAccountState{State: u.states[i], Sequence: "41"}, nil
+}
+
+func (u *unlockSource) UnlockStaffAccount(context.Context, string, string) (zitadel.StaffAccountState, error) {
+	u.writes.Add(1)
+	if u.unlockErr != nil {
+		return zitadel.StaffAccountState{}, u.unlockErr
+	}
+	return zitadel.StaffAccountState{State: "active", Sequence: "42"}, nil
+}
+
+const unlockReason = "Locked out at shift start, identity confirmed in person"
+
+func unlockFixture(t *testing.T, source *unlockSource) (*Service, *pgxpool.Pool, uuid.UUID, customercontract.StaffAccountUnlockInput, *bytes.Buffer) {
+	t.Helper()
+	_, identity, st, pool := newServiceWithFixturePool(t)
+	seedProduct(t, st, "helivanta")
+	tenant := uuid.New()
+	_, err := st.CreateOrganization(t.Context(), store.Organization{ID: tenant, ZitadelOrgID: "helivanta-" + tenant.String(), Name: "Synthetic employer", CreatedByProduct: "helivanta"})
+	require.NoError(t, err)
+	require.NoError(t, st.Grant(t.Context(), tenant, "helivanta", nil))
+	logs := &bytes.Buffer{}
+	svc := New(st, mfaServiceIdentity{identity}, authz.New(st), slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})), WithStaffAccountUnlock("helivanta", source))
+	in := customercontract.StaffAccountUnlockInput{ActorSubject: "synthetic-admin", Subject: "synthetic-staff", StaffID: uuid.NewString(), ExpectedStaffVersion: 7, Reason: unlockReason}
+	return svc, pool, tenant, in, logs
+}
+
+func unlockRow(t *testing.T, pool *pgxpool.Pool, command uuid.UUID) (state, reason, sequence string) {
+	t.Helper()
+	require.NoError(t, pool.QueryRow(t.Context(), `SELECT state,reason,coalesce(native_sequence,'') FROM staff_account_unlock_commands WHERE id=$1`, command).Scan(&state, &reason, &sequence))
+	return
+}
+
+func unlockCtx(t *testing.T) context.Context { return WithRequestID(t.Context(), uuid.NewString()) }
+
+func TestStaffAccountUnlockCompletesALockedAccountOnceAndReplaysTheReceipt(t *testing.T) {
+	source := &unlockSource{states: []string{"locked"}}
+	svc, pool, tenant, in, logs := unlockFixture(t, source)
+	command := uuid.Must(uuid.NewV7())
+	got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.NoError(t, err)
+	require.Equal(t, customercontract.StaffAccountUnlockReceipt{CommandID: command.String(), Result: "completed"}, got)
+	state, reason, sequence := unlockRow(t, pool, command)
+	require.Equal(t, []string{"completed", unlockReason, "42"}, []string{state, reason, sequence})
+
+	again, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.NoError(t, err)
+	require.Equal(t, got, again)
+	require.Equal(t, int32(1), source.writes.Load(), "a replay never writes again")
+	require.Equal(t, int32(1), source.reads.Load(), "a final replay never reads Zitadel")
+
+	read, err := svc.ReadStaffAccountUnlock(unlockCtx(t), product("helivanta"), tenant, command, in.ActorSubject)
+	require.NoError(t, err)
+	require.Equal(t, got, read)
+	_, err = svc.ReadStaffAccountUnlock(unlockCtx(t), product("helivanta"), tenant, command, "other-admin")
+	require.ErrorIs(t, err, ErrNotFound)
+
+	var details []string
+	rows, err := pool.Query(t.Context(), `SELECT action||' '||detail FROM audit_events WHERE target=$1 ORDER BY seq`, command.String())
+	require.NoError(t, err)
+	for rows.Next() {
+		var d string
+		require.NoError(t, rows.Scan(&d))
+		details = append(details, d)
+	}
+	require.NoError(t, rows.Err())
+	require.Contains(t, details, `staff.account.unlock.completed {"actor_subject":"synthetic-admin"}`)
+	for _, d := range details {
+		require.NotContains(t, d, "Locked out")
+	}
+	require.NotContains(t, logs.String(), "Locked out")
+}
+
+func TestStaffAccountUnlockOfAnUnlockedAccountWritesNothing(t *testing.T) {
+	for _, state := range []string{"active", "inactive", "initial"} {
+		t.Run(state, func(t *testing.T) {
+			source := &unlockSource{states: []string{state}}
+			svc, pool, tenant, in, _ := unlockFixture(t, source)
+			command := uuid.Must(uuid.NewV7())
+			got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+			require.NoError(t, err)
+			require.Equal(t, "not_locked", got.Result)
+			require.Zero(t, source.writes.Load())
+			recorded, _, _ := unlockRow(t, pool, command)
+			require.Equal(t, "not_locked", recorded)
+		})
+	}
+}
+
+func TestStaffAccountUnlockUnconfirmedIsRetryableUnderTheSameCommand(t *testing.T) {
+	source := &unlockSource{states: []string{"locked"}, unlockErr: zitadel.ErrIdentityUnavailable}
+	svc, pool, tenant, in, logs := unlockFixture(t, source)
+	command := uuid.Must(uuid.NewV7())
+	_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.ErrorIs(t, err, ErrUnavailable)
+	state, _, _ := unlockRow(t, pool, command)
+	require.Equal(t, "unavailable", state)
+	require.Contains(t, logs.String(), "stage=unlock")
+	read, err := svc.ReadStaffAccountUnlock(unlockCtx(t), product("helivanta"), tenant, command, in.ActorSubject)
+	require.NoError(t, err)
+	require.Equal(t, "unavailable", read.Result)
+
+	// The lost acknowledgement had in fact unlocked: the retry confirms by readback, without a second write.
+	source.unlockErr, source.states = nil, []string{"active"}
+	got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.NoError(t, err)
+	require.Equal(t, "completed", got.Result)
+	require.Equal(t, int32(1), source.writes.Load())
+	_, _, sequence := unlockRow(t, pool, command)
+	require.Equal(t, "41", sequence)
+}
+
+func TestStaffAccountUnlockRetryOfStillLockedAccountUnlocksAgain(t *testing.T) {
+	source := &unlockSource{states: []string{"locked"}, unlockErr: zitadel.ErrIdentityUnavailable}
+	svc, _, tenant, in, _ := unlockFixture(t, source)
+	command := uuid.Must(uuid.NewV7())
+	_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.ErrorIs(t, err, ErrUnavailable)
+	source.unlockErr = nil
+	got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.NoError(t, err)
+	require.Equal(t, "completed", got.Result)
+	require.Equal(t, int32(2), source.writes.Load())
+}
+
+func TestStaffAccountUnlockRefusalsAndScope(t *testing.T) {
+	t.Run("zitadel_refused", func(t *testing.T) {
+		source := &unlockSource{states: []string{"locked"}, unlockErr: zitadel.ErrStaffUnlockRefused}
+		svc, pool, tenant, in, _ := unlockFixture(t, source)
+		command := uuid.Must(uuid.NewV7())
+		got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+		require.NoError(t, err)
+		require.Equal(t, "rejected", got.Result)
+		state, _, _ := unlockRow(t, pool, command)
+		require.Equal(t, "rejected", state)
+		again, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+		require.NoError(t, err)
+		require.Equal(t, "rejected", again.Result)
+		require.Equal(t, int32(1), source.writes.Load())
+	})
+	t.Run("owner_or_manager", func(t *testing.T) {
+		source := &unlockSource{readErr: zitadel.ErrRecoveryTargetIneligible, states: []string{"locked"}}
+		svc, _, tenant, in, _ := unlockFixture(t, source)
+		got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, uuid.Must(uuid.NewV7()), in)
+		require.NoError(t, err)
+		require.Equal(t, "rejected", got.Result)
+		require.Zero(t, source.writes.Load())
+	})
+	t.Run("other_organisation", func(t *testing.T) {
+		source := &unlockSource{readErr: zitadel.ErrIdentityMissing, states: []string{"locked"}}
+		svc, pool, tenant, in, _ := unlockFixture(t, source)
+		command := uuid.Must(uuid.NewV7())
+		_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+		require.ErrorIs(t, err, ErrNotFound)
+		require.Zero(t, source.writes.Load())
+		var n int
+		require.NoError(t, pool.QueryRow(t.Context(), `SELECT count(*) FROM staff_account_unlock_commands WHERE id=$1`, command).Scan(&n))
+		require.Zero(t, n)
+	})
+	t.Run("state_read_unavailable", func(t *testing.T) {
+		source := &unlockSource{readErr: zitadel.ErrIdentityUnavailable, states: []string{"locked"}}
+		svc, _, tenant, in, _ := unlockFixture(t, source)
+		_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, uuid.Must(uuid.NewV7()), in)
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.Zero(t, source.writes.Load())
+	})
+	t.Run("changed_intent_same_command", func(t *testing.T) {
+		source := &unlockSource{states: []string{"locked"}}
+		svc, _, tenant, in, _ := unlockFixture(t, source)
+		command := uuid.Must(uuid.NewV7())
+		_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+		require.NoError(t, err)
+		changed := in
+		changed.Reason = "A different reason"
+		_, err = svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, changed)
+		require.ErrorIs(t, err, ErrConflict)
+		require.Equal(t, int32(1), source.writes.Load())
+	})
+	t.Run("missing_or_oversized_reason", func(t *testing.T) {
+		source := &unlockSource{states: []string{"locked"}}
+		svc, _, tenant, in, _ := unlockFixture(t, source)
+		for _, reason := range []string{"", string(bytes.Repeat([]byte("r"), 501))} {
+			bad := in
+			bad.Reason = reason
+			_, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, uuid.Must(uuid.NewV7()), bad)
+			require.ErrorIs(t, err, ErrInvalid)
+		}
+		require.Zero(t, source.reads.Load())
+	})
+	t.Run("other_product_or_ungranted_tenant", func(t *testing.T) {
+		source := &unlockSource{states: []string{"locked"}}
+		svc, _, tenant, in, _ := unlockFixture(t, source)
+		_, err := svc.UnlockStaffAccount(unlockCtx(t), product("mark8ly"), tenant, uuid.Must(uuid.NewV7()), in)
+		require.ErrorIs(t, err, ErrNotFound)
+		_, err = svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), uuid.New(), uuid.Must(uuid.NewV7()), in)
+		require.Error(t, err)
+		require.Zero(t, source.reads.Load())
+	})
+}
+
+func TestStaffAccountUnlockConcurrentClaimNeverWritesTwice(t *testing.T) {
+	source := &unlockSource{states: []string{"locked"}}
+	svc, pool, tenant, in, _ := unlockFixture(t, source)
+	command := uuid.Must(uuid.NewV7())
+	scope, err := svc.staffUnlockScope(unlockCtx(t), product("helivanta"), tenant, command, in.ActorSubject, authz.ActionStaffAccountUnlock)
+	require.NoError(t, err)
+	// Another request holds a fresh claim on this command.
+	_, _, err = svc.store.ClaimStaffAccountUnlock(t.Context(), store.StaffAccountUnlockCommand{Scope: scope, Input: in}, staffUnlockEvent(unlockCtx(t), scope, "claim"))
+	require.NoError(t, err)
+	_, err = svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.Zero(t, source.writes.Load())
+	// An abandoned claim past the command budget is reclaimed.
+	_, err = pool.Exec(t.Context(), `ALTER TABLE staff_account_unlock_commands DISABLE TRIGGER staff_account_unlock_command_guard`)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), `UPDATE staff_account_unlock_commands SET updated_at=clock_timestamp()-interval '2 minutes', created_at=created_at WHERE id=$1`, command)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), `ALTER TABLE staff_account_unlock_commands ENABLE TRIGGER staff_account_unlock_command_guard`)
+	require.NoError(t, err)
+	got, err := svc.UnlockStaffAccount(unlockCtx(t), product("helivanta"), tenant, command, in)
+	require.NoError(t, err)
+	require.Equal(t, "completed", got.Result)
+	require.Equal(t, int32(1), source.writes.Load())
+}

@@ -81,6 +81,8 @@ func generateContracts() (string, error) {
 		{"StaffMFAResetInput", reflect.TypeFor[customercontract.StaffMFAResetInput]()},
 		{"StaffMFARecoveryReceipt", reflect.TypeFor[customercontract.StaffMFARecoveryReceipt]()},
 		{"StaffMFARecoveryRequirement", reflect.TypeFor[customercontract.StaffMFARecoveryRequirement]()},
+		{"StaffAccountUnlockInput", reflect.TypeFor[customercontract.StaffAccountUnlockInput]()},
+		{"StaffAccountUnlockReceipt", reflect.TypeFor[customercontract.StaffAccountUnlockReceipt]()},
 	} {
 		schema, err := contractSchema(contract.kind, "")
 		if err != nil {

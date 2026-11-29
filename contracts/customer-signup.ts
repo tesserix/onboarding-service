@@ -124,3 +124,9 @@ export type StaffMFARecoveryReceipt = z.infer<typeof StaffMFARecoveryReceiptCont
 export const StaffMFARecoveryRequirementContract = z.object({"state":z.enum(["none","blocked","enrollment_required","completed"]),"generationId":z.string().uuid().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")).optional()}).strict().superRefine((value,ctx)=>{if(["blocked","enrollment_required","completed"].includes(value.state)&&!value["generationId"]){ctx.addIssue({code:'custom',path:["generationId"],message:'Complete initial workspace binding required'});}}).superRefine((value,ctx)=>{if(value.state==="none"&&value["generationId"]!==undefined){ctx.addIssue({code:'custom',path:["generationId"],message:'Field is unavailable in this state'});}});
 export type StaffMFARecoveryRequirement = z.infer<typeof StaffMFARecoveryRequirementContract>;
 
+export const StaffAccountUnlockInputContract = z.object({"actorSubject":z.string().min(1).regex(new RegExp("^[A-Za-z0-9_-]{1,200}$")),"subject":z.string().min(1).regex(new RegExp("^[A-Za-z0-9_-]{1,200}$")),"staffId":z.string().uuid().min(1),"expectedStaffVersion":z.number().int().safe().min(1).max(9007199254740991),"reason":z.string().refine(value=>[...value].length<=500,{message:'Use up to 500 characters'}).refine(value=>value===value.trim()&&!/[\u0000-\u001f\u007f-\u009f]/.test(value),{message:'Use text without surrounding spaces or control characters'}).min(1)}).strict();
+export type StaffAccountUnlockInput = z.infer<typeof StaffAccountUnlockInputContract>;
+
+export const StaffAccountUnlockReceiptContract = z.object({"commandId":z.string().uuid().min(1).regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")),"result":z.enum(["completed","not_locked","rejected","unavailable"])}).strict();
+export type StaffAccountUnlockReceipt = z.infer<typeof StaffAccountUnlockReceiptContract>;
+

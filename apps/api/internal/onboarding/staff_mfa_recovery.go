@@ -31,12 +31,17 @@ func WithStaffMFARecovery(product string, source StaffMFARecoverySource) Option 
 }
 
 func (s *Service) staffMFAScope(ctx context.Context, p authz.Principal, tenant, command uuid.UUID, actor string, action authz.Action) (store.StaffIdentityScope, error) {
+	return s.helivantaStaffScope(ctx, p, tenant, command, actor, action, s.staffMFAProduct == "helivanta" && s.staffMFASource != nil)
+}
+
+// helivantaStaffScope authorizes a Helivanta workload command on one active tenant identity.
+func (s *Service) helivantaStaffScope(ctx context.Context, p authz.Principal, tenant, command uuid.UUID, actor string, action authz.Action, configured bool) (store.StaffIdentityScope, error) {
 	var empty store.StaffIdentityScope
 	if p.Kind != authz.KindProduct || p.ProductKey != "helivanta" || p.Subject == "" {
 		s.auditTarget(ctx, p, string(action), tenant.String(), command.String(), audit.OutcomeDenied, nil)
 		return empty, ErrNotFound
 	}
-	if s.staffMFAProduct != "helivanta" || s.staffMFASource == nil {
+	if !configured {
 		return empty, ErrUnavailable
 	}
 	if tenant == uuid.Nil || command.Version() != 7 || command.Variant() != uuid.RFC4122 || !enrolSourceID.MatchString(actor) {

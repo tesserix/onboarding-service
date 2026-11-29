@@ -6,9 +6,9 @@ port=${PGPORT:-5432}
 schema=$(mktemp)
 trap 'rm -f "$schema"' EXIT
 curl --fail --silent --show-error --location \
-  https://raw.githubusercontent.com/tesserix/tesserix-k8s/7bd817e6fdfec553ee95499faf6076f155a4907d/charts/apps/db-schema-bootstrap/schemas/global/global/onboarding_db.sql \
+  https://raw.githubusercontent.com/tesserix/tesserix-k8s/192cfbea7ffbe6792fb1b7d5a581ee1f9cd89f7d/charts/apps/db-schema-bootstrap/schemas/global/global/onboarding_db.sql \
   --output "$schema"
-printf '%s  %s\n' 844877964546ef1c936298837123c6f528543d8ca609effb4aa7fe566ab6b0a2 "$schema" | shasum -a 256 -c >&2
+printf '%s  %s\n' 8870891b521206c1ee98b1e5c4ab4682833ac6347101d8974f57d97fcd7405bc "$schema" | shasum -a 256 -c >&2
 PGPASSWORD=local psql -h 127.0.0.1 -p "$port" -U local -d app_test -v ON_ERROR_STOP=1 >&2 <<'SQL'
 DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'onboarding') THEN

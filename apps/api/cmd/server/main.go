@@ -81,6 +81,7 @@ func run(log *slog.Logger) error {
 	if cfg.StaffIdentityProductKey != "" {
 		serviceOptions = append(serviceOptions, onboarding.WithStaffIdentity(cfg.StaffIdentityProductKey, client))
 		serviceOptions = append(serviceOptions, onboarding.WithStaffMFARecovery(cfg.StaffIdentityProductKey, client))
+		serviceOptions = append(serviceOptions, onboarding.WithStaffAccountUnlock(cfg.StaffIdentityProductKey, client))
 		if cfg.ConsoleProjectID != "" {
 			serviceOptions = append(serviceOptions, onboarding.WithStaffRecovery(cfg.ConsoleProjectID, client))
 		}
