@@ -41,9 +41,36 @@ type OrganizationProfile struct {
 	MainBranch MainBranch      `json:"mainBranch"`
 }
 
-// BusinessProfileView returns submitted organisation facts under the business owner's resource scope.
+// BusinessProfileView returns the business owner's current organisation facts and their version.
+// Version is 0 exactly when no profile has been saved; every save increments it (helivanta#1767).
 type BusinessProfileView struct {
 	Profile *OrganizationProfile `json:"profile" nullable:"true"`
+	Version int64                `json:"version" minValue:"0"`
+}
+
+// BusinessProfileUpdate replaces the business owner's current profile when its
+// version still equals ExpectedVersion (0 for a resource without a profile).
+type BusinessProfileUpdate struct {
+	Profile         OrganizationProfile `json:"profile"`
+	ExpectedVersion int64               `json:"expectedVersion" minValue:"0"`
+}
+
+// Validate refuses a view whose version disagrees with the presence of its profile.
+func (v BusinessProfileView) Validate() error {
+	if v.Version < 0 || (v.Profile == nil) != (v.Version == 0) || (v.Profile != nil && v.Profile.Validate() != nil) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// Validate checks the replacement profile and version before the owner's guarded write.
+// The head office may be in any supported state: the signup-state match is an intake
+// rule enforced by Setup.Validate only.
+func (u BusinessProfileUpdate) Validate() error {
+	if u.ExpectedVersion < 0 || u.Profile.Validate() != nil {
+		return ErrInvalid
+	}
+	return nil
 }
 
 // Validate checks every supplied profile before durable intake or business provisioning.

@@ -42,6 +42,7 @@ func generateContracts() (string, error) {
 	}{
 		{"CustomerBusinessAddress", reflect.TypeFor[customercontract.BusinessAddress]()},
 		{"CustomerBusinessProfileView", reflect.TypeFor[customercontract.BusinessProfileView]()},
+		{"CustomerBusinessProfileUpdate", reflect.TypeFor[customercontract.BusinessProfileUpdate]()},
 		{"CustomerOrganizationProfile", reflect.TypeFor[customercontract.OrganizationProfile]()},
 		{"CustomerSignupInput", reflect.TypeFor[customercontract.Signup]()},
 		{"CustomerSignupSigninInput", reflect.TypeFor[customercontract.SigninInput]()},
