@@ -79,14 +79,15 @@ func (s *Store) ReservePasswordRecovery(ctx context.Context, in PasswordRecovery
 		if verified {
 			return nil
 		}
+		// Mail budgets count only mailed challenges; an adoption sends nothing.
 		var global, recipientHour, recipientDay, sourceHour, sourceDay int
 		err = tx.QueryRow(ctx, `SELECT
-   (SELECT count(*) FROM (SELECT 1 FROM password_recovery_challenges WHERE created_at>$1::timestamptz-interval '1 hour' LIMIT 1000) b),
+   (SELECT count(*) FROM (SELECT 1 FROM password_recovery_challenges WHERE origin='mail' AND created_at>$1::timestamptz-interval '1 hour' LIMIT 1000) b),
    count(*) FILTER (WHERE email=$2 AND created_at>$1::timestamptz-interval '1 hour'),
    count(*) FILTER (WHERE email=$2),
    count(*) FILTER (WHERE source_hash=$3 AND created_at>$1::timestamptz-interval '1 hour'),
    count(*) FILTER (WHERE source_hash=$3)
-   FROM password_recovery_challenges WHERE created_at>$1::timestamptz-interval '24 hours' AND (email=$2 OR source_hash=$3)`, in.CreatedAt, in.Email, in.SourceHash).Scan(&global, &recipientHour, &recipientDay, &sourceHour, &sourceDay)
+   FROM password_recovery_challenges WHERE origin='mail' AND created_at>$1::timestamptz-interval '24 hours' AND (email=$2 OR source_hash=$3)`, in.CreatedAt, in.Email, in.SourceHash).Scan(&global, &recipientHour, &recipientDay, &sourceHour, &sourceDay)
 		if err != nil {
 			return err
 		}
@@ -185,4 +186,67 @@ func (s *Store) RetainedPasswordRecovery(ctx context.Context, requested, tenant 
 		return uuid.Nil, ErrNotFound
 	}
 	return id, err
+}
+
+// PasswordRecoveryAdoption copies one verified password_recovery discovery proof
+// into a tenant-bound recovery challenge, without another code.
+type PasswordRecoveryAdoption struct {
+	ID                   uuid.UUID
+	TenantID             uuid.UUID
+	BrowserHash          []byte
+	SourceHash           []byte
+	DiscoveryID          uuid.UUID
+	DiscoveryBrowserHash []byte
+}
+
+func (PasswordRecoveryAdoption) String() string   { return "[redacted password recovery adoption]" }
+func (PasswordRecoveryAdoption) GoString() string { return "[redacted password recovery adoption]" }
+
+// AdoptPasswordRecovery is idempotent for the same ID and inputs. The proof's
+// email, creation, verification and expiry are copied verbatim, so its lifetime
+// is never extended and the password-change baseline sees the real proof time.
+// A proof adopts at most once (unique discovery_id), so one code resets one account.
+func (s *Store) AdoptPasswordRecovery(ctx context.Context, in PasswordRecoveryAdoption, now time.Time) error {
+	if in.ID.Version() != 7 || in.ID.Variant() != uuid.RFC4122 || in.DiscoveryID.Version() != 7 || in.TenantID == uuid.Nil || len(in.BrowserHash) != 32 || len(in.SourceHash) != 32 || len(in.DiscoveryBrowserHash) != 32 || now.IsZero() {
+		return ErrConflict
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(8021986)`); err != nil {
+			return err
+		}
+		var tenant, discovery uuid.UUID
+		var browser, source []byte
+		var origin string
+		err := tx.QueryRow(ctx, `SELECT tenant_id,browser_hash,source_hash,origin,coalesce(discovery_id,'00000000-0000-0000-0000-000000000000'::uuid) FROM password_recovery_challenges WHERE id=$1`, in.ID).Scan(&tenant, &browser, &source, &origin, &discovery)
+		if err == nil {
+			if origin != "discovery" || tenant != in.TenantID || discovery != in.DiscoveryID || !bytes.Equal(browser, in.BrowserHash) || !bytes.Equal(source, in.SourceHash) {
+				return ErrConflict
+			}
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		var retained bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM password_recovery_delivery_ids WHERE id=$1) OR EXISTS(SELECT 1 FROM password_recovery_challenges WHERE discovery_id=$2)`, in.ID, in.DiscoveryID).Scan(&retained); err != nil {
+			return err
+		}
+		if retained {
+			return ErrNotFound
+		}
+		tag, err := tx.Exec(ctx, `WITH proof AS (
+   SELECT email,code_hash,created_at,verified_at,expires_at FROM account_discovery_challenges
+   WHERE id=$3 AND browser_hash=$4 AND purpose='password_recovery' AND verified_at IS NOT NULL AND expires_at>greatest($7::timestamptz,clock_timestamp())
+   FOR UPDATE), tombstone AS (
+   INSERT INTO password_recovery_delivery_ids(id,created_at) SELECT $1,$7 FROM proof RETURNING id)
+ INSERT INTO password_recovery_challenges(id,tenant_id,browser_hash,source_hash,email,code_hash,attempts,delivery_outcome,verified_at,created_at,updated_at,expires_at,origin,discovery_id)
+ SELECT tombstone.id,$2,$5,$6,lower(proof.email),proof.code_hash,1,'accepted',proof.verified_at,proof.created_at,greatest($7::timestamptz,clock_timestamp()),proof.expires_at,'discovery',$3 FROM proof,tombstone`, in.ID, in.TenantID, in.DiscoveryID, in.DiscoveryBrowserHash, in.BrowserHash, in.SourceHash, now)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrNotFound
+		}
+		return appendAudit(ctx, tx, audit.Event{ActorType: audit.ActorSystem, ActorID: "helivanta-api", ProductKey: "helivanta", OrgID: in.TenantID.String(), Action: "account.password_recovery.adopted", Outcome: audit.OutcomeSuccess, RequestID: in.ID.String()})
+	})
 }

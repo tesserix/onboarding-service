@@ -51,6 +51,7 @@ func generateContracts() (string, error) {
 		{"CustomerSignupDelivery", reflect.TypeFor[customercontract.Delivery]()},
 		{"CustomerWorkspaceInput", reflect.TypeFor[customercontract.Workspace]()},
 		{"PasswordRecoveryRequest", reflect.TypeFor[customercontract.PasswordRecoveryRequest]()},
+		{"PasswordRecoveryAdoptionRequest", reflect.TypeFor[customercontract.PasswordRecoveryAdoptionRequest]()},
 		{"PasswordRecoveryIntent", reflect.TypeFor[customercontract.PasswordRecoveryIntent]()},
 		{"PasswordRecoveryRead", reflect.TypeFor[customercontract.PasswordRecoveryRead]()},
 		{"PasswordRecoveryCommand", reflect.TypeFor[customercontract.PasswordRecoveryCommand]()},

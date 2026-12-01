@@ -113,3 +113,19 @@ func (d Deps) cancelPasswordRecovery(c *gin.Context) {
 	}
 	c.JSON(200, result)
 }
+
+func (d Deps) adoptPasswordRecovery(c *gin.Context) {
+	var in customercontract.PasswordRecoveryAdoption
+	if !decodeHospital(c, &in) {
+		return
+	}
+	if d.Service == nil {
+		abort(c, 503, "identity unavailable")
+		return
+	}
+	if err := d.Service.AdoptPasswordRecovery(c.Request.Context(), in); err != nil {
+		respondErr(c, d.logger(), err)
+		return
+	}
+	c.JSON(200, customercontract.PasswordRecoveryVerified{State: "verified"})
+}

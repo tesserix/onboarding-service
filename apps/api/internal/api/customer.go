@@ -34,6 +34,7 @@ func (d Deps) registerCustomers(r *gin.Engine) {
 	group.POST("/password-recovery/password", d.completePasswordRecovery)
 	group.POST("/password-recovery/prepare", d.preparePasswordRecovery)
 	group.POST("/password-recovery/cancel", d.cancelPasswordRecovery)
+	group.POST("/password-recovery/adopt", d.adoptPasswordRecovery)
 	group.POST("/login-target", d.customerLoginTarget)
 	group.POST("/login-targets", d.customerLoginTargets)
 	for _, action := range []string{"status", "email", "password", "resend"} {

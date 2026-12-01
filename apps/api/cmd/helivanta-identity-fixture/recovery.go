@@ -44,6 +44,12 @@ func fixtureHandler(next http.Handler, recovery bool, mfa ...bool) http.Handler 
 			"/internal/v1/customer-signups/password-recovery/prepare",
 			"/internal/v1/customer-signups/password-recovery/cancel",
 			"/internal/v1/customer-signups/password-recovery/password",
+			// One-code Forgot password (helivanta#1939): a recovery-purpose
+			// discovery proof, the account choices and its adoption.
+			"/internal/v1/customer-signups/password-recovery/adopt",
+			"/internal/v1/customer-signups/account-discovery/start",
+			"/internal/v1/customer-signups/account-discovery/verify",
+			"/internal/v1/customer-signups/account-discovery/choices",
 		}, r.URL.Path)
 		if read || credential || r.Method == http.MethodGet && r.URL.Path == "/readyz" {
 			next.ServeHTTP(w, r)

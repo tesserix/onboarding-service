@@ -34,6 +34,9 @@ export type CustomerWorkspaceInput = z.infer<typeof CustomerWorkspaceInputContra
 export const PasswordRecoveryRequestContract = z.object({"auth_request_id":z.string().min(1).regex(new RegExp("^[A-Za-z0-9_-]{1,200}$")),"request_id":z.string().uuid().min(1),"email":z.string().email().refine(value=>[...value].length<=200,{message:'Use up to 200 characters'}).refine(value=>value===value.trim()&&!/[\u0000-\u001f\u007f-\u009f]/.test(value),{message:'Use text without surrounding spaces or control characters'}).min(1)}).strict();
 export type PasswordRecoveryRequest = z.infer<typeof PasswordRecoveryRequestContract>;
 
+export const PasswordRecoveryAdoptionRequestContract = z.object({"auth_request_id":z.string().min(1).regex(new RegExp("^[A-Za-z0-9_-]{1,200}$")),"request_id":z.string().uuid().min(1),"tenant_id":z.string().uuid().optional()}).strict();
+export type PasswordRecoveryAdoptionRequest = z.infer<typeof PasswordRecoveryAdoptionRequestContract>;
+
 export const PasswordRecoveryIntentContract = z.object({"commandId":z.string().uuid().min(1),"id":z.string().uuid().min(1),"browserHash":z.string().min(1).regex(new RegExp("^[a-f0-9]{64}$"))}).strict();
 export type PasswordRecoveryIntent = z.infer<typeof PasswordRecoveryIntentContract>;
 
@@ -67,7 +70,7 @@ export type PasswordRecoveryAccepted = z.infer<typeof PasswordRecoveryAcceptedCo
 export const PasswordRecoveryVerifiedContract = z.object({"state":z.enum(["verified"])}).strict();
 export type PasswordRecoveryVerified = z.infer<typeof PasswordRecoveryVerifiedContract>;
 
-export const AccountDiscoveryRequestContract = z.object({"email":z.string().email().refine(value=>[...value].length<=200,{message:'Use up to 200 characters'}).refine(value=>value===value.trim()&&!/[\u0000-\u001f\u007f-\u009f]/.test(value),{message:'Use text without surrounding spaces or control characters'}).min(1)}).strict();
+export const AccountDiscoveryRequestContract = z.object({"email":z.string().email().refine(value=>[...value].length<=200,{message:'Use up to 200 characters'}).refine(value=>value===value.trim()&&!/[\u0000-\u001f\u007f-\u009f]/.test(value),{message:'Use text without surrounding spaces or control characters'}).min(1),"purpose":z.enum(["accounts","password_recovery"]).optional()}).strict();
 export type AccountDiscoveryRequest = z.infer<typeof AccountDiscoveryRequestContract>;
 
 export const AccountDiscoveryCodeContract = z.object({"code":z.string().min(1).regex(new RegExp("^[0-9]{8}$"))}).strict();

@@ -329,3 +329,27 @@ private path/permission enforcement. These tests do not prove the native browser
 journey. The HMS hosted test must still perform recovery through Global API,
 reject the old password and admit normal new-password sign-in; production QA
 acceptance remains separate and requires its named identity/schema approvals.
+
+## One-code Forgot password (helivanta#1939)
+
+Design: Helivanta `docs/superpowers/specs/2026-12-01-one-forgot-password-design.md`.
+An unscoped sign-in card cannot name a tenant before mailbox proof, so the
+returning person proves the mailbox once through account discovery with
+`purpose: "password_recovery"`. That proof is mailed as the existing "Reset your
+password" message, keyed `helivanta-password-recovery-<discovery id>`, and keeps
+the discovery budgets, expiry and attempt limit.
+
+`POST /internal/v1/customer-signups/password-recovery/adopt` turns a verified,
+unexpired recovery-purpose proof for the same browser into one tenant-bound
+`password_recovery_challenges` row (`origin='discovery'`, unique
+`discovery_id`). The service first requires an active customer scope and a native
+account for the proven email in that tenant; every refusal is the same 404. The
+store rechecks the proof under the recovery advisory lock and copies its email,
+`created_at`, `verified_at` and `expires_at` verbatim, so the proof is never
+extended and the password-change baseline sees the real proof time. One proof
+adopts once, so one code resets one account. Adopted rows are excluded from the
+recovery mail budgets because no mail is sent. An `accounts` proof (Find my
+accounts) is never adoptable: its "sign-in code" mail does not say it can reset a
+password. Status, prepare, cancel and completion run unchanged on the adopted
+challenge. Schema: tesserix-k8s `onboarding_db.sql` (purpose, origin,
+discovery_id, origin constraint, unique adoption index, guard columns).
