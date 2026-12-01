@@ -19,9 +19,9 @@ func TestFixtureRecoveryIsExplicitAndDoesNotExposeOtherCommands(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
 	for _, enabled := range []bool{false, true} {
 		handler := fixtureHandler(next, enabled)
-		for _, action := range []string{"start", "verify", "status", "prepare", "cancel", "password"} {
+		for _, action := range []string{"password-recovery/start", "password-recovery/verify", "password-recovery/status", "password-recovery/prepare", "password-recovery/cancel", "password-recovery/password", "password-recovery/adopt", "account-discovery/start", "account-discovery/verify", "account-discovery/choices"} {
 			rec := httptest.NewRecorder()
-			handler.ServeHTTP(rec, httptest.NewRequest("POST", "/internal/v1/customer-signups/password-recovery/"+action, nil))
+			handler.ServeHTTP(rec, httptest.NewRequest("POST", "/internal/v1/customer-signups/"+action, nil))
 			expected := 404
 			if enabled {
 				expected = 204

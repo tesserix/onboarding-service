@@ -74,3 +74,19 @@ func (in PasswordRecoveryCancellation) Validate() error {
 	}
 	return nil
 }
+
+// PasswordRecoveryAdoptionRequest asks to continue recovery with this browser's
+// verified recovery-purpose mailbox proof. A scoped native request supplies the
+// tenant and forbids tenant_id; an unscoped one requires the chosen tenant_id.
+type PasswordRecoveryAdoptionRequest struct {
+	AuthRequestID string `json:"auth_request_id" required:"true" pattern:"^[A-Za-z0-9_-]{1,200}$"`
+	RequestID     string `json:"request_id" required:"true" format:"uuid"`
+	TenantID      string `json:"tenant_id,omitempty" format:"uuid"`
+}
+
+func (in PasswordRecoveryAdoptionRequest) Validate() error {
+	if validateTaggedFields(in, "") != nil || !recoveryCommandID(in.RequestID) {
+		return ErrInvalid
+	}
+	return nil
+}

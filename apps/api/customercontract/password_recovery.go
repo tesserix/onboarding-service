@@ -167,3 +167,29 @@ func recoveryState(kind reflect.Type, value string) error {
 	}
 	return nil
 }
+
+// PasswordRecoveryAdoption turns one verified password_recovery discovery
+// proof into a tenant-bound recovery challenge without a second code. The
+// workload derives TenantID from a scoped native request, or passes the
+// browser's choice, which only selects among accounts the owner proves for
+// the verified mailbox.
+type PasswordRecoveryAdoption struct {
+	ID                   string `json:"id" format:"uuid" required:"true"`
+	TenantID             string `json:"tenantId" format:"uuid" required:"true"`
+	BrowserHash          string `json:"browserHash" required:"true" pattern:"^[a-f0-9]{64}$"`
+	SourceHash           string `json:"sourceHash" required:"true" pattern:"^[a-f0-9]{64}$"`
+	DiscoveryID          string `json:"discoveryId" format:"uuid" required:"true"`
+	DiscoveryBrowserHash string `json:"discoveryBrowserHash" required:"true" pattern:"^[a-f0-9]{64}$"`
+}
+
+func (in PasswordRecoveryAdoption) Validate() error {
+	tenant, err := uuid.Parse(in.TenantID)
+	if err != nil || tenant == uuid.Nil || tenant.String() != in.TenantID ||
+		(PasswordRecoveryAccess{in.ID, in.BrowserHash}).Validate() != nil || !discoveryHash(in.SourceHash) ||
+		(DiscoveryAccess{in.DiscoveryID, in.DiscoveryBrowserHash}).Validate() != nil {
+		return ErrInvalid
+	}
+	return nil
+}
+func (PasswordRecoveryAdoption) String() string   { return "[redacted password recovery adoption]" }
+func (PasswordRecoveryAdoption) GoString() string { return "[redacted password recovery adoption]" }

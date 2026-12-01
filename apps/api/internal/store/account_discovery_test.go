@@ -19,7 +19,7 @@ func TestDiscoveryProofIsBrowserBoundOneUseAndFiveAttempts(t *testing.T) {
 	browser := sha256.Sum256([]byte("browser"))
 	code := sha256.Sum256([]byte("code"))
 	source := sha256.Sum256([]byte(uuid.NewString()))
-	if err := s.ReserveDiscovery(t.Context(), id, browser[:], source[:], "proof@example.test", code[:], now); err != nil {
+	if err := s.ReserveDiscovery(t.Context(), id, browser[:], source[:], "proof@example.test", code[:], "accounts", now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.DiscoveryEmail(t.Context(), id, browser[:], now); !errors.Is(err, ErrNotFound) {
@@ -59,7 +59,7 @@ func TestDiscoveryConcurrentProofAndRecipientBudget(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			id, _ := uuid.NewV7()
-			err := s.ReserveDiscovery(context.Background(), id, browser[:], source[:], "budget@example.test", code[:], now)
+			err := s.ReserveDiscovery(context.Background(), id, browser[:], source[:], "budget@example.test", code[:], "accounts", now)
 			if err == nil {
 				accepted.Add(1)
 			} else if !errors.Is(err, ErrDiscoveryLimited) {
@@ -72,7 +72,7 @@ func TestDiscoveryConcurrentProofAndRecipientBudget(t *testing.T) {
 		t.Fatalf("recipient hourly budget admitted %d", accepted.Load())
 	}
 	id, _ := uuid.NewV7()
-	if err := s.ReserveDiscovery(t.Context(), id, browser[:], source[:], "concurrent@example.test", code[:], now); err != nil {
+	if err := s.ReserveDiscovery(t.Context(), id, browser[:], source[:], "concurrent@example.test", code[:], "accounts", now); err != nil {
 		t.Fatal(err)
 	}
 	accepted.Store(0)
@@ -97,7 +97,7 @@ func TestDiscoveryDailyRecipientAndHourlySourceLimits(t *testing.T) {
 	source := sha256.Sum256([]byte("source"))
 	reserve := func(email string, at time.Time) error {
 		id, _ := uuid.NewV7()
-		return s.ReserveDiscovery(t.Context(), id, browser[:], source[:], email, code[:], at)
+		return s.ReserveDiscovery(t.Context(), id, browser[:], source[:], email, code[:], "accounts", at)
 	}
 	for i := 0; i < 10; i++ {
 		if err := reserve("daily@example.test", base.Add(time.Duration(i)*2*time.Hour)); err != nil {
@@ -125,7 +125,7 @@ func TestDiscoveryFifthWrongCodeExhaustsProofAndExpiryAlwaysRefuses(t *testing.T
 	code := sha256.Sum256([]byte("right"))
 	wrong := sha256.Sum256([]byte("wrong"))
 	source := sha256.Sum256([]byte("source"))
-	if err := s.ReserveDiscovery(t.Context(), id, browser[:], source[:], "exhausted@example.test", code[:], now); err != nil {
+	if err := s.ReserveDiscovery(t.Context(), id, browser[:], source[:], "exhausted@example.test", code[:], "accounts", now); err != nil {
 		t.Fatal(err)
 	}
 	for range 5 {
@@ -137,7 +137,7 @@ func TestDiscoveryFifthWrongCodeExhaustsProofAndExpiryAlwaysRefuses(t *testing.T
 		t.Fatal("exhausted proof admitted", err)
 	}
 	id, _ = uuid.NewV7()
-	if err := s.ReserveDiscovery(t.Context(), id, browser[:], source[:], "expired@example.test", code[:], now); err != nil {
+	if err := s.ReserveDiscovery(t.Context(), id, browser[:], source[:], "expired@example.test", code[:], "accounts", now); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.VerifyDiscovery(t.Context(), id, browser[:], code[:], now.Add(10*time.Minute)); !errors.Is(err, ErrNotFound) {

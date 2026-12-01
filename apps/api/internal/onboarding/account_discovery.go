@@ -41,14 +41,25 @@ func (s *Service) StartAccountDiscovery(ctx context.Context, in customercontract
 	browser, _ := hex.DecodeString(in.BrowserHash)
 	source, _ := hex.DecodeString(in.SourceHash)
 	id, _ := uuid.Parse(in.ID)
-	err = s.store.ReserveDiscovery(ctx, id, browser, source, strings.ToLower(in.Email), discoveryCodeHash(in.BrowserHash, code), time.Now().UTC())
+	purpose := in.Purpose
+	if purpose == "" {
+		purpose = customercontract.DiscoveryPurposeAccounts
+	}
+	err = s.store.ReserveDiscovery(ctx, id, browser, source, strings.ToLower(in.Email), discoveryCodeHash(in.BrowserHash, code), purpose, time.Now().UTC())
 	if errors.Is(err, store.ErrDiscoveryLimited) {
 		return store.ErrDiscoveryLimited
 	}
 	if err != nil {
 		return ErrUnavailable
 	}
-	if _, err = s.signupMail.SendDiscovery(ctx, in.Email, code); err != nil {
+	// A recovery-purpose proof is mailed as the existing password reset message,
+	// keyed by its own delivery ID, so the person sees what the code can do.
+	if purpose == customercontract.DiscoveryPurposePasswordRecovery {
+		_, err = s.signupMail.SendPasswordRecovery(ctx, in.ID, in.Email, code)
+	} else {
+		_, err = s.signupMail.SendDiscovery(ctx, in.Email, code)
+	}
+	if err != nil {
 		return ErrUnavailable
 	}
 	return nil

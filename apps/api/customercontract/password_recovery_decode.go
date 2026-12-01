@@ -159,3 +159,25 @@ func (in *PasswordRecoveryCancellation) UnmarshalJSON(raw []byte) error {
 	*in = PasswordRecoveryCancellation(value)
 	return nil
 }
+
+// UnmarshalJSON rejects ambiguous or incomplete recovery authority at the wire boundary.
+func (in *PasswordRecoveryAdoption) UnmarshalJSON(raw []byte) error {
+	type wire PasswordRecoveryAdoption
+	var value wire
+	if !utf8.Valid(raw) || strictProjectionObject(raw, reflect.TypeFor[wire]()) != nil || json.Unmarshal(raw, &value) != nil || PasswordRecoveryAdoption(value).Validate() != nil {
+		return ErrInvalid
+	}
+	*in = PasswordRecoveryAdoption(value)
+	return nil
+}
+
+// UnmarshalJSON rejects ambiguous or incomplete recovery authority at the wire boundary.
+func (in *PasswordRecoveryAdoptionRequest) UnmarshalJSON(raw []byte) error {
+	type wire PasswordRecoveryAdoptionRequest
+	var value wire
+	if !utf8.Valid(raw) || strictProjectionObject(raw, reflect.TypeFor[wire]()) != nil || json.Unmarshal(raw, &value) != nil || PasswordRecoveryAdoptionRequest(value).Validate() != nil {
+		return ErrInvalid
+	}
+	*in = PasswordRecoveryAdoptionRequest(value)
+	return nil
+}
