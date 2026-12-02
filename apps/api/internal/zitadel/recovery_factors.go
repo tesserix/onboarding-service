@@ -90,9 +90,8 @@ func (c *Client) RemoveRecoveryFactors(ctx context.Context, org, subject string)
 		previous, last = sequence, ack
 	}
 	stage = "presence"
-	methods, err := c.authenticationMethods(ctx, org, subject)
-	if err != nil || methods["AUTHENTICATION_METHOD_TYPE_TOTP"] || methods["AUTHENTICATION_METHOD_TYPE_U2F"] {
-		return empty, ErrIdentityUnavailable
+	if err := c.awaitRecoveryFactorsAbsent(ctx, org, subject); err != nil {
+		return empty, err
 	}
 	// Both reads above are projections and can lag. The eventstore cannot: the
 	// latest TOTP/key lifecycle event must be this removal's own last
@@ -103,6 +102,34 @@ func (c *Client) RemoveRecoveryFactors(ctx context.Context, org, subject string)
 		return empty, ErrIdentityUnavailable
 	}
 	return last, nil
+}
+
+// recoveryPresenceInterval spaces presence re-reads after a removal.
+const recoveryPresenceInterval = 200 * time.Millisecond
+
+// awaitRecoveryFactorsAbsent re-reads presence until neither a TOTP nor a key
+// shows. Zitadel's authentication_methods is an asynchronously updated
+// projection (v4 does not trigger it on read), so the read straight after an
+// acknowledged removal can still show the removed factor (#1948). Only reads
+// repeat, never a removal. A read error or the caller's 15 s budget running
+// out without convergence fails closed: the removal stays unconfirmed.
+func (c *Client) awaitRecoveryFactorsAbsent(ctx context.Context, org, subject string) error {
+	for {
+		methods, err := c.authenticationMethods(ctx, org, subject)
+		if err != nil {
+			return ErrIdentityUnavailable
+		}
+		if !methods["AUTHENTICATION_METHOD_TYPE_TOTP"] && !methods["AUTHENTICATION_METHOD_TYPE_U2F"] {
+			return nil
+		}
+		timer := time.NewTimer(recoveryPresenceInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ErrIdentityUnavailable
+		case <-timer.C:
+		}
+	}
 }
 
 // recoveryFactors lists the user's security key ids and whether a TOTP is

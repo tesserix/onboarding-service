@@ -87,9 +87,15 @@ release; HMS native acceptance remains required.
 TOTP or security-key presence is only a pre-dispatch check, never proof of new
 enrollment. A target with neither cancels a prepared command without a native write.
 Dispatch removes every security key (any state) and then the TOTP, and re-reads
-presence and the eventstore: the latest TOTP/key lifecycle event must be the
-removal's own last acknowledgement, which catches a factor the lagging projections
-missed. Any failed, lost, out-of-order or incomplete step leaves the command
+presence and the eventstore. Presence is Zitadel's asynchronously updated
+authentication-method projection, which v4 does not trigger on read
+([ListUserAuthMethodTypes](https://github.com/zitadel/zitadel/blob/v4.19.5/internal/query/user_auth_method.go#L194)),
+so it can still show a factor just after its acknowledged removal: presence is
+re-read every 200 ms, within the removal's 15-second budget, until neither factor
+shows, and never converging leaves the command `unconfirmed` (helivanta#1948).
+Only reads repeat; a removal is never re-sent. The latest TOTP/key lifecycle event
+must then be the removal's own last acknowledgement, which catches a factor the
+lagging projections missed. Any failed, lost, out-of-order or incomplete step leaves the command
 `unconfirmed` rather than `awaiting_enrollment`; the last acknowledgement is the
 removal baseline (helivanta#1905). Other factor kinds are left in place.
 
