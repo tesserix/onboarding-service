@@ -27,12 +27,15 @@ func recoveryAck(sequence string, at time.Time) string {
 }
 
 // recoveryFactorZitadel lists factors, answers each DELETE from acks (a
-// missing path is a 503), reports methods, and answers the eventstore with the
+// missing path is a 503), reports methods (read n answers methods[n], the last
+// repeating, like a projection that lags), and answers the eventstore with the
 // last removal's own event unless later is set (a later lifecycle event, e.g.
-// one the lagging projections missed). It records every write.
-func recoveryFactorZitadel(t *testing.T, factors string, acks map[string]string, methods string, later ...string) (*Client, *[]string) {
+// one the lagging projections missed). It records every write and counts
+// presence reads.
+func recoveryFactorZitadel(t *testing.T, factors string, acks map[string]string, methods []string, later ...string) (*Client, *[]string, *atomic.Int32) {
 	t.Helper()
 	var writes []string
+	reads := &atomic.Int32{}
 	var lastEvent map[string]any
 	client := newProjectionClient(t, func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "Bearer test-pat", r.Header.Get("Authorization"))
@@ -42,7 +45,7 @@ func recoveryFactorZitadel(t *testing.T, factors string, acks map[string]string,
 		case r.Method == http.MethodPost && r.URL.Path == "/management/v1/users/user/auth_factors/_search":
 			_, _ = w.Write([]byte(factors))
 		case r.Method == http.MethodGet && r.URL.Path == "/v2/users/user/authentication_methods":
-			_, _ = w.Write([]byte(methods))
+			_, _ = w.Write([]byte(methods[min(int(reads.Add(1))-1, len(methods)-1)]))
 		case r.Method == http.MethodPost && r.URL.Path == "/admin/v1/events/_search":
 			event := lastEvent
 			if len(later) == 1 {
@@ -72,7 +75,7 @@ func recoveryFactorZitadel(t *testing.T, factors string, acks map[string]string,
 			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
 		}
 	})
-	return client, &writes
+	return client, &writes, reads
 }
 
 func TestRecoveryFactorRemovalRemovesEveryKeyAndTheTOTPThenRequiresNoneRemain(t *testing.T) {
@@ -98,8 +101,6 @@ func TestRecoveryFactorRemovalRemovesEveryKeyAndTheTOTPThenRequiresNoneRemain(t 
 			map[string]string{keyA: recoveryAck("1703", at), totp: recoveryAck("1703", at)}, []string{keyA, totp}, false, "", nil},
 		{"time_going_back", `{"result":[` + recoveryTOTPFactor + `,` + recoveryKeyFactor("key-a", "AUTH_FACTOR_STATE_READY") + `]}`, recoveryNoMethods,
 			map[string]string{keyA: recoveryAck("1703", at), totp: recoveryAck("1704", at.Add(-time.Second))}, []string{keyA, totp}, false, "", nil},
-		{"key_remains_after_removal", `{"result":[` + recoveryKeyFactor("key-a", "AUTH_FACTOR_STATE_READY") + `]}`, recoveryKeyRemained,
-			map[string]string{keyA: recoveryAck("1703", at)}, []string{keyA}, false, "", nil},
 		{"nothing_to_remove", `{}`, recoveryNoMethods, nil, nil, false, "", nil},
 		{"other_factor_kinds_are_left", `{"result":[{"state":"AUTH_FACTOR_STATE_READY","otpEmail":{}},` + recoveryTOTPFactor + `]}`, recoveryNoMethods,
 			map[string]string{totp: recoveryAck("1703", at)}, []string{totp}, true, "1703", nil},
@@ -121,7 +122,7 @@ func TestRecoveryFactorRemovalRemovesEveryKeyAndTheTOTPThenRequiresNoneRemain(t 
 			map[string]string{totp: `{}`}, []string{totp}, false, "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, writes := recoveryFactorZitadel(t, tc.factors, tc.acks, tc.methods, tc.later...)
+			client, writes, _ := recoveryFactorZitadel(t, tc.factors, tc.acks, []string{tc.methods}, tc.later...)
 			proof, err := client.RemoveRecoveryFactors(t.Context(), "org", "user")
 			require.Equal(t, tc.writes, *writes)
 			if !tc.accepted {
@@ -133,6 +134,36 @@ func TestRecoveryFactorRemovalRemovesEveryKeyAndTheTOTPThenRequiresNoneRemain(t 
 			require.Equal(t, tc.sequence, proof.Sequence)
 		})
 	}
+}
+
+// #1948: presence is a projection that lags an acknowledged removal. Re-reading
+// it until it converges confirms the removal; nothing is removed twice.
+func TestRecoveryFactorRemovalWaitsForLaggingPresenceWithoutRemovingAgain(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Second)
+	keyA := "/v2/users/user/u2f/key-a"
+	client, writes, reads := recoveryFactorZitadel(t, `{"result":[`+recoveryKeyFactor("key-a", "AUTH_FACTOR_STATE_READY")+`]}`,
+		map[string]string{keyA: recoveryAck("1703", at)}, []string{recoveryKeyRemained, recoveryKeyRemained, recoveryKeyRemained, recoveryNoMethods})
+	proof, err := client.RemoveRecoveryFactors(t.Context(), "org", "user")
+	require.NoError(t, err)
+	require.Equal(t, "1703", proof.Sequence)
+	require.Equal(t, []string{keyA}, *writes)
+	require.EqualValues(t, 4, reads.Load())
+}
+
+// A projection that never converges within the budget stays unconfirmed, and
+// the removal is still never repeated.
+func TestRecoveryFactorRemovalStaysUnconfirmedWhenPresenceNeverConverges(t *testing.T) {
+	at := time.Now().UTC().Add(-time.Second)
+	keyA := "/v2/users/user/u2f/key-a"
+	client, writes, reads := recoveryFactorZitadel(t, `{"result":[`+recoveryKeyFactor("key-a", "AUTH_FACTOR_STATE_READY")+`]}`,
+		map[string]string{keyA: recoveryAck("1703", at)}, []string{recoveryKeyRemained})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	proof, err := client.RemoveRecoveryFactors(ctx, "org", "user")
+	require.ErrorIs(t, err, ErrIdentityUnavailable)
+	require.Zero(t, proof)
+	require.Equal(t, []string{keyA}, *writes)
+	require.Greater(t, reads.Load(), int32(1))
 }
 
 func TestRecoveryFactorEnrollmentRequiresLatestAuthoritativeLifecycleEvent(t *testing.T) {
