@@ -326,3 +326,125 @@ func TestStaffIdentityCreationScopeDenialCannotPrepareOrDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestStaffIdentityCreationRefusesAMailboxTheOrganisationAlreadyUses(t *testing.T) {
+	for _, kind := range []string{"owner signup", "case variant", "unavailable lookup"} {
+		t.Run(kind, func(t *testing.T) {
+			var creates, lookups atomic.Int32
+			source := staffSource{
+				create: func(_ context.Context, in zitadel.StaffIdentityInput) (zitadel.StaffIdentityCreated, error) {
+					creates.Add(1)
+					return zitadel.StaffIdentityCreated{ID: in.UserID, CreatedAt: time.Now().UTC()}, nil
+				},
+				inUse: func(org, email, own string) (bool, error) {
+					lookups.Add(1)
+					if org != "org-identity" || own == "" {
+						t.Error("lookup was not scoped to the organisation or did not exclude the reserved account")
+					}
+					if kind == "unavailable lookup" {
+						return false, zitadel.ErrIdentityUnavailable
+					}
+					// The organisation owner signed up as Owner@Example.Invalid.
+					return strings.EqualFold(email, "owner@example.invalid"), nil
+				},
+			}
+			h, c, body := staffCreationFixture(t, source)
+			email := "owner@example.invalid"
+			if kind == "case variant" {
+				email = "OWNER@example.INVALID"
+			}
+			rec := h.do(t, http.MethodPut, staffIdentityPath(c), productToken, strings.Replace(body, c.Email, email, 1))
+			if kind == "unavailable lookup" {
+				if rec.Code != http.StatusServiceUnavailable || creates.Load() != 0 {
+					t.Fatalf("unknown lookup did not fail closed: status=%d creates=%d", rec.Code, creates.Load())
+				}
+				return
+			}
+			if rec.Code != http.StatusConflict || creates.Load() != 0 || lookups.Load() != 1 {
+				t.Fatalf("duplicate mailbox: status=%d creates=%d lookups=%d", rec.Code, creates.Load(), lookups.Load())
+			}
+			got := decode(t, rec)
+			if got["type"] != "https://onboard.tesserix.app/problems/staff-contact-in-use" || rec.Header().Get("Content-Type") != "application/problem+json" {
+				t.Fatalf("duplicate mailbox lacks its distinct problem type: %v", got)
+			}
+			if strings.Contains(strings.ToLower(rec.Body.String()), "owner@") || strings.Contains(rec.Body.String(), `"user_id"`) {
+				t.Fatal("refusal disclosed account facts")
+			}
+			var dispatches int
+			if err := h.fixturePool.QueryRow(t.Context(), `SELECT count(*) FROM staff_identity_dispatches`).Scan(&dispatches); err != nil || dispatches != 0 {
+				t.Fatal("refused command claimed a dispatch")
+			}
+			records, err := h.store.AuditSearch(t.Context(), store.AuditFilter{OrgID: &c.OrgID, Action: "staff.identity.contact_in_use"}, 10)
+			if err != nil || len(records) != 1 || records[0].Target != c.ID.String() || records[0].Outcome != "denied" {
+				t.Fatalf("refusal was not audited: count=%d err=%v", len(records), err)
+			}
+		})
+	}
+}
+
+func TestStaffIdentityCreationAllowsTheSameMailboxInAnotherOrganisation(t *testing.T) {
+	var creates atomic.Int32
+	source := staffSource{
+		create: func(_ context.Context, in zitadel.StaffIdentityInput) (zitadel.StaffIdentityCreated, error) {
+			creates.Add(1)
+			return zitadel.StaffIdentityCreated{ID: in.UserID, CreatedAt: time.Now().UTC()}, nil
+		},
+		// The mailbox has an account only in another organisation.
+		inUse: func(org, _, _ string) (bool, error) { return org == "org-elsewhere", nil },
+	}
+	h, c, body := staffCreationFixture(t, source)
+	if rec := h.do(t, http.MethodPut, staffIdentityPath(c), productToken, body); rec.Code != http.StatusOK || creates.Load() != 1 {
+		t.Fatalf("another organisation's account blocked creation: status=%d creates=%d", rec.Code, creates.Load())
+	}
+}
+
+func TestStaffIdentityCreationReplayOfAClaimedCommandSkipsTheMailboxCheck(t *testing.T) {
+	var creates, lookups atomic.Int32
+	var appeared atomic.Bool
+	source := staffSource{
+		create: func(_ context.Context, in zitadel.StaffIdentityInput) (zitadel.StaffIdentityCreated, error) {
+			creates.Add(1)
+			return zitadel.StaffIdentityCreated{ID: in.UserID, CreatedAt: time.Now().UTC()}, nil
+		},
+		inUse: func(string, string, string) (bool, error) {
+			lookups.Add(1)
+			return appeared.Load(), nil
+		},
+	}
+	h, c, body := staffCreationFixture(t, source)
+	first := h.do(t, http.MethodPut, staffIdentityPath(c), productToken, body)
+	if first.Code != http.StatusOK || lookups.Load() != 1 {
+		t.Fatalf("first command: status=%d lookups=%d", first.Code, lookups.Load())
+	}
+	// Our own account now holds the mailbox, and so may a later one.
+	appeared.Store(true)
+	replay := h.do(t, http.MethodPut, staffIdentityPath(c), productToken, body)
+	if replay.Code != http.StatusOK || replay.Body.String() != first.Body.String() || lookups.Load() != 1 || creates.Load() != 1 {
+		t.Fatalf("replay changed: status=%d lookups=%d creates=%d", replay.Code, lookups.Load(), creates.Load())
+	}
+}
+
+func TestStaffIdentityCreationReservedMailboxUsesTheContactInUseProblem(t *testing.T) {
+	source := staffSource{create: func(_ context.Context, in zitadel.StaffIdentityInput) (zitadel.StaffIdentityCreated, error) {
+		return zitadel.StaffIdentityCreated{ID: in.UserID, CreatedAt: time.Now().UTC()}, nil
+	}}
+	h, c, body := staffCreationFixture(t, source)
+	if rec := h.do(t, http.MethodPut, staffIdentityPath(c), productToken, body); rec.Code != http.StatusOK {
+		t.Fatalf("first command: %d", rec.Code)
+	}
+	other := c
+	other.ID = uuid.Must(uuid.NewV7())
+	t.Cleanup(func() {
+		if _, err := h.fixturePool.Exec(context.Background(), "DELETE FROM staff_identity_commands WHERE id=$1", other.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	rec := h.do(t, http.MethodPut, staffIdentityPath(other), productToken, strings.Replace(body, c.Email, "Synthetic@Example.Invalid", 1))
+	if rec.Code != http.StatusConflict || decode(t, rec)["type"] != "https://onboard.tesserix.app/problems/staff-contact-in-use" {
+		t.Fatalf("reserved mailbox: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	changed := h.do(t, http.MethodPut, staffIdentityPath(c), productToken, strings.Replace(body, c.Reason, "Different authorized reason", 1))
+	if changed.Code != http.StatusConflict || decode(t, changed)["type"] != "https://onboard.tesserix.app/problems/Conflict" {
+		t.Fatal("changed command input must keep the generic conflict")
+	}
+}

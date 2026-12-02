@@ -245,6 +245,35 @@ Historical commands without roots cannot silently reserve or dispatch and need
 reviewed classification. Provider policy can impose additional login uniqueness.
 Roots are permanent; operator replacement must preserve explicit lineage.
 
+### Mailbox already in use (helivanta#1948)
+
+Helivanta's tenant login resolves an email to exactly one account in the
+organisation and treats two as none, so a second account for a mailbox locks
+out both. Before claiming dispatch for a command that has none, and while its
+contact root is held, the owner therefore asks the provider whether the source
+organisation already has any other account with that email. The search is the
+same bounded case-insensitive one tenant login uses, in any state, verified or
+not, and excludes only this command's own reserved account ID. An account found
+there refuses the request; an unknown answer (outage, malformed or foreign row,
+a list without its details) is 503, never absence. A command whose dispatch is
+already claimed skips the search, so replays keep their receipt even after our
+own account, or a later one, holds the mailbox. Another organisation's accounts
+are never searched.
+
+Both a mailbox already in use and a mailbox reserved by another command's root
+return 409 with problem type
+`https://onboard.tesserix.app/problems/staff-contact-in-use`
+(`staffcontract.StaffContactInUseProblem`; `staffclient.ErrContactInUse`, which
+is also an `ErrConflict`). No account is created and nothing is dispatched; the
+refusal is audited as `staff.identity.contact_in_use` (denied). The body names
+no account, state or other organisation: it discloses only that the product's
+own supplied email is in use in its own organisation. A changed command keeps
+the generic `Conflict` type. A refused new command retains its contact root,
+as roots are permanent; retry the same command ID once the other account is
+gone. Limit: the provider search reads its user projection, so an account
+created moments earlier by a path outside staff commands (owner signup) may not
+yet be visible. Staff commands themselves are serialized by the contact root.
+
 The owner then commits one dispatch claim with audit. Only its winning caller may send one role-free human
 creation. A concurrent/exact retry retains the original generated account ID and
 nonce. Changed input or actor conflicts. A possibly dispatched create is never
@@ -443,7 +472,8 @@ operator recovery, a replacement decision or an operational permission grant.
 
 Use the owner's existing problem document: 400 invalid input, 401 missing/invalid
 machine authentication, 404 unknown or unauthorized tenant/command, 409 changed
-command facts and 503 unavailable/ambiguous proof. After command dispatch becomes
+command facts (problem type `Conflict`) or a mailbox already in use (problem
+type `staff-contact-in-use`, above) and 503 unavailable/ambiguous proof. After command dispatch becomes
 possible, errors must not claim that no change occurred. Clients freeze the
 original command and recover its exact receipt; they must not generate a new ID
 because an observation request timed out.

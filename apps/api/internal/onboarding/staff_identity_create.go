@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,7 +20,14 @@ import (
 
 type StaffIdentityCreator interface {
 	CreateStaffIdentity(context.Context, zitadel.StaffIdentityInput) (zitadel.StaffIdentityCreated, error)
+	// StaffContactInUse must use the same mailbox equality as tenant login.
+	StaffContactInUse(ctx context.Context, org, email, own string) (bool, error)
 }
+
+// ErrStaffContactInUse: the organisation already has an account for this
+// mailbox, or another command reserved it. It discloses only the product's own
+// supplied email in its own organisation.
+var ErrStaffContactInUse = fmt.Errorf("%w: the organisation already has an account with this email", ErrConflict)
 
 type StaffIdentityCreateInput = staffcontract.StaffIdentityCreateInput
 
@@ -62,6 +70,9 @@ func (s *Service) CreateStaffIdentity(ctx context.Context, p authz.Principal, te
 	if current != scope {
 		return empty, ErrUnavailable
 	}
+	if err := s.refuseStaffContactInUse(ctx, p, scope, c); err != nil {
+		return empty, err
+	}
 	claimed, err := s.store.ClaimStaffIdentityDispatch(ctx, c, staffIdentityEvent(ctx, p, scope, "staff.identity.dispatch", nil))
 	if err != nil {
 		return empty, s.staffIdentityCreationStoreError(ctx, p, scope, err)
@@ -100,10 +111,40 @@ func (s *Service) CreateStaffIdentity(ctx context.Context, p authz.Principal, te
 	return staffIdentityReceipt(op), nil
 }
 
+// refuseStaffContactInUse runs under the held contact root and before the
+// dispatch claim. Login treats two accounts for one mailbox as none, so a
+// second account would lock out both. A claimed dispatch skips the check: our
+// own account now holds the mailbox and replays must keep their receipt.
+func (s *Service) refuseStaffContactInUse(ctx context.Context, p authz.Principal, scope store.StaffIdentityScope, c store.StaffIdentityCommand) error {
+	claimed, err := s.store.StaffIdentityDispatchClaimed(ctx, c.ID)
+	if err != nil {
+		return ErrUnavailable
+	}
+	if claimed {
+		return nil
+	}
+	// Excluding our own reserved ID keeps a concurrent replay that lost the
+	// claim race from mistaking the winner's account for a duplicate.
+	inUse, err := s.staffSource.(StaffIdentityCreator).StaffContactInUse(ctx, c.ProviderOrgID, c.Email, c.ProviderUserID)
+	if err != nil {
+		// Unknown is not absent: fail closed rather than risk a lockout.
+		return ErrUnavailable
+	}
+	if inUse {
+		s.auditTarget(ctx, p, "staff.identity.contact_in_use", scope.OrgID.String(), scope.CommandID.String(), audit.OutcomeDenied, nil)
+		return ErrStaffContactInUse
+	}
+	return nil
+}
+
 func (s *Service) staffIdentityCreationStoreError(ctx context.Context, p authz.Principal, scope store.StaffIdentityScope, err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		s.auditTarget(ctx, p, "staff.identity.create", scope.OrgID.String(), scope.CommandID.String(), audit.OutcomeDenied, nil)
 		return ErrNotFound
+	}
+	if errors.Is(err, store.ErrContactReserved) {
+		s.auditTarget(ctx, p, "staff.identity.contact_in_use", scope.OrgID.String(), scope.CommandID.String(), audit.OutcomeDenied, nil)
+		return ErrStaffContactInUse
 	}
 	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrIdempotencyConflict) {
 		s.auditTarget(ctx, p, "staff.identity.create", scope.OrgID.String(), scope.CommandID.String(), audit.OutcomeDenied, nil)

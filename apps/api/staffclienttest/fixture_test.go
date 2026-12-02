@@ -110,3 +110,22 @@ func TestRealOwnerFixtureCreatesOnlyOnceAndCompletesPrivateRecipientSetup(t *tes
 		t.Fatal("completion repeated external side effects")
 	}
 }
+
+func TestRealOwnerFixtureRefusesAMailboxTheTenantAlreadyUses(t *testing.T) {
+	dsn, schema := os.Getenv("ONBOARDING_TEST_DSN"), os.Getenv("ONBOARDING_TEST_SCHEMA")
+	if dsn == "" || schema == "" {
+		t.Fatal("database integration requires canonical schema and isolated database")
+	}
+	tenant, other := uuid.New(), uuid.New()
+	f := staffclienttest.New(t, dsn, schema, tenant, other)
+	f.SeedAccount(tenant, "TEST-owner-account", "Owner@Example.Invalid")
+	input := staffcontract.StaffIdentityCreateInput{ActorSubject: "TEST-owner", Email: "owner@example.invalid", GivenName: "Synthetic", FamilyName: "Owner", Reason: "Authorized fixture account"}
+	scope := staffclient.Scope{TenantID: tenant, CommandID: uuid.Must(uuid.NewV7()), ActorSubject: input.ActorSubject}
+	if _, err := f.Client.Create(t.Context(), scope, input); !errors.Is(err, staffclient.ErrContactInUse) || f.Creates.Load() != 0 {
+		t.Fatalf("owner's mailbox was not refused: %v creates=%d", err, f.Creates.Load())
+	}
+	elsewhere := staffclient.Scope{TenantID: other, CommandID: uuid.Must(uuid.NewV7()), ActorSubject: input.ActorSubject}
+	if receipt, err := f.Client.Create(t.Context(), elsewhere, input); err != nil || receipt.CommandState != "created" {
+		t.Fatalf("another tenant's account blocked creation: %v", err)
+	}
+}

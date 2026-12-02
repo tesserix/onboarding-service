@@ -23,9 +23,14 @@ type problem struct {
 }
 
 func abort(c *gin.Context, status int, detail string) {
+	abortProblem(c, status, http.StatusText(status), detail)
+}
+
+// abortProblem is abort with a distinct problem type a client may branch on.
+func abortProblem(c *gin.Context, status int, kind, detail string) {
 	c.Header("Content-Type", "application/problem+json")
 	c.AbortWithStatusJSON(status, problem{
-		Type:      "https://onboard.tesserix.app/problems/" + http.StatusText(status),
+		Type:      "https://onboard.tesserix.app/problems/" + kind,
 		Title:     http.StatusText(status),
 		Status:    status,
 		Detail:    detail,

@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tesserix/onboarding-service/api/internal/onboarding"
+	"github.com/tesserix/onboarding-service/api/staffcontract"
 )
 
 func (d Deps) getStaffIdentity(c *gin.Context) {
@@ -140,6 +141,10 @@ func (d Deps) createStaffIdentity(c *gin.Context) {
 }
 
 func (d Deps) respondStaffIdentityErr(c *gin.Context, err error) {
+	if errors.Is(err, onboarding.ErrStaffContactInUse) {
+		abortProblem(c, http.StatusConflict, staffcontract.StaffContactInUseProblem, "the organisation already has an account with this email; no account was created")
+		return
+	}
 	if errors.Is(err, onboarding.ErrUnavailable) {
 		d.logger().Error("staff identity proof unavailable", "path", c.FullPath(), "requestId", c.GetString(requestIDKey))
 		abort(c, http.StatusServiceUnavailable, "identity proof is unavailable; retain the command id and recover its exact state")

@@ -230,6 +230,25 @@ func (n *nativeProvider) CreateStaffIdentity(_ context.Context, in zitadel.Staff
 	n.users[in.UserID] = &nativeUser{input: in, born: born}
 	return zitadel.StaffIdentityCreated{ID: in.UserID, CreatedAt: born}, nil
 }
+func (n *nativeProvider) StaffContactInUse(_ context.Context, org, email, own string) (bool, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for id, u := range n.users {
+		if id != own && u.input.OrganizationID == org && strings.EqualFold(u.input.Email, email) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// SeedAccount records an existing native account, such as the tenant owner's
+// signup, so a staff identity for the same mailbox is refused as in use.
+func (f *Fixture) SeedAccount(tenant uuid.UUID, subject, email string) {
+	f.native.mu.Lock()
+	defer f.native.mu.Unlock()
+	f.native.users[subject] = &nativeUser{input: zitadel.StaffIdentityInput{OrganizationID: "helivanta-" + tenant.String(), UserID: subject, Email: email}, born: time.Now().UTC(), verified: true, password: true}
+}
+
 func (n *nativeProvider) ObserveStaffIdentity(_ context.Context, in zitadel.StaffIdentityInput, born time.Time) (zitadel.StaffIdentityObservation, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
