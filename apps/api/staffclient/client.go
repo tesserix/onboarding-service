@@ -72,12 +72,25 @@ func New(cfg Config) (*Client, error) {
 type Scope struct {
 	TenantID, CommandID uuid.UUID
 	ActorSubject        string
+	// RequestedBy optionally names the current product-authorised human when it
+	// is not the initiating actor (helivanta#1948). ActorSubject stays the scope
+	// key. Only Get, Deliver and RevokeInvitation accept it.
+	RequestedBy string
 }
 
 func (Scope) String() string   { return "[redacted staff identity scope]" }
 func (Scope) GoString() string { return "[redacted staff identity scope]" }
 func (s Scope) valid() bool {
-	return s.TenantID != uuid.Nil && s.TenantID.Variant() == uuid.RFC4122 && s.CommandID.Version() == 7 && s.CommandID.Variant() == uuid.RFC4122 && idPattern.MatchString(s.ActorSubject)
+	return s.TenantID != uuid.Nil && s.TenantID.Variant() == uuid.RFC4122 && s.CommandID.Version() == 7 && s.CommandID.Variant() == uuid.RFC4122 && idPattern.MatchString(s.ActorSubject) && (s.RequestedBy == "" || idPattern.MatchString(s.RequestedBy))
+}
+
+// requestBody is the closed {actor_subject[, requested_by]} body.
+func (s Scope) requestBody() map[string]string {
+	body := map[string]string{"actor_subject": s.ActorSubject}
+	if s.RequestedBy != "" {
+		body["requested_by"] = s.RequestedBy
+	}
+	return body
 }
 
 type RateLimitError struct{ RetryAfterSeconds int }
@@ -179,7 +192,7 @@ func (c *Client) receipt(s Scope, r staffcontract.StaffIdentityReceipt) error {
 
 func (c *Client) Create(ctx context.Context, s Scope, in staffcontract.StaffIdentityCreateInput) (staffcontract.StaffIdentityReceipt, error) {
 	var out staffcontract.StaffIdentityReceipt
-	if in.ActorSubject != s.ActorSubject {
+	if in.ActorSubject != s.ActorSubject || s.RequestedBy != "" {
 		return out, ErrInvalid
 	}
 	if err := c.request(ctx, s, "PUT", "", in, &out); err != nil {
@@ -194,6 +207,9 @@ func (c *Client) Create(ctx context.Context, s Scope, in staffcontract.StaffIden
 func (c *Client) Get(ctx context.Context, s Scope) (staffcontract.StaffIdentityReceipt, error) {
 	var out staffcontract.StaffIdentityReceipt
 	query := url.Values{"actor_subject": {s.ActorSubject}}
+	if s.RequestedBy != "" {
+		query.Set("requested_by", s.RequestedBy)
+	}
 	if err := c.request(ctx, s, "GET", "?"+query.Encode(), nil, &out); err != nil {
 		return out, err
 	}
@@ -205,6 +221,9 @@ func (c *Client) Get(ctx context.Context, s Scope) (staffcontract.StaffIdentityR
 
 func (c *Client) Observe(ctx context.Context, s Scope) (staffcontract.StaffIdentityObservationReceipt, error) {
 	var out staffcontract.StaffIdentityObservationReceipt
+	if s.RequestedBy != "" {
+		return out, ErrInvalid
+	}
 	started := time.Now()
 	if err := c.request(ctx, s, "POST", "/observations", map[string]string{"actor_subject": s.ActorSubject}, &out); err != nil {
 		return out, err
@@ -229,11 +248,29 @@ func (c *Client) Deliver(ctx context.Context, s Scope, id uuid.UUID) (staffcontr
 	if id.Version() != 7 || id.Variant() != uuid.RFC4122 {
 		return out, ErrInvalid
 	}
-	if err := c.request(ctx, s, "PUT", "/invitations/"+id.String(), map[string]string{"actor_subject": s.ActorSubject}, &out); err != nil {
+	if err := c.request(ctx, s, "PUT", "/invitations/"+id.String(), s.requestBody(), &out); err != nil {
 		return out, err
 	}
 	if out.Validate() != nil || out.InvitationID != nil && *out.InvitationID != id {
 		return staffcontract.StaffInvitationReceipt{}, ErrProtocol
+	}
+	return out, nil
+}
+
+// RevokeInvitation supersedes the current delivery and suspends recipient resend
+// until the next Deliver (helivanta#1948). Retry a lost answer with the same id:
+// it returns the retained revocation and never revokes a newer delivery.
+func (c *Client) RevokeInvitation(ctx context.Context, s Scope, id uuid.UUID) (staffcontract.StaffInvitationRevocationReceipt, error) {
+	var out staffcontract.StaffInvitationRevocationReceipt
+	if id.Version() != 7 || id.Variant() != uuid.RFC4122 {
+		return out, ErrInvalid
+	}
+	if err := c.request(ctx, s, "PUT", "/invitation-revocations/"+id.String(), s.requestBody(), &out); err != nil {
+		return out, err
+	}
+	if out.SchemaVersion != 1 || out.RevocationID != id || out.CommandID != s.CommandID || out.RevokedAt.IsZero() || out.RevokedAt.After(time.Now().Add(time.Minute)) ||
+		out.RevokedInvitationID != nil && (out.RevokedInvitationID.Version() != 7 || out.RevokedInvitationID.Variant() != uuid.RFC4122) {
+		return staffcontract.StaffInvitationRevocationReceipt{}, ErrProtocol
 	}
 	return out, nil
 }

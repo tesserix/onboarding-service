@@ -54,12 +54,38 @@ func (d Deps) deliverStaffInvitation(c *gin.Context) {
 	}
 	body, _ := c.Get(bodyKey)
 	raw, _ := body.([]byte)
-	fields, valid := staffIdentityFields(raw, "actor_subject")
+	actor, requester, valid := staffRequestFields(raw)
 	if valid != nil || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
 		abort(c, http.StatusBadRequest, "invalid delivery request")
 		return
 	}
-	out, err := d.Service.DeliverStaffInvitation(c.Request.Context(), principalOf(c), tenant, command, id, fields["actor_subject"])
+	out, err := d.Service.DeliverStaffInvitation(c.Request.Context(), principalOf(c), tenant, command, id, actor, requester)
+	if err != nil {
+		d.respondStaffInvitationErr(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (d Deps) revokeStaffInvitation(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	tenant, command, ok := staffIdentityIDs(c)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(c.Param("revocationId"))
+	if err != nil || id.Version() != 7 || id.Variant() != uuid.RFC4122 {
+		abort(c, http.StatusBadRequest, "revocation id must be a UUIDv7")
+		return
+	}
+	body, _ := c.Get(bodyKey)
+	raw, _ := body.([]byte)
+	actor, requester, valid := staffRequestFields(raw)
+	if valid != nil || c.Request.URL.RawQuery != "" || c.Request.URL.ForceQuery {
+		abort(c, http.StatusBadRequest, "revocation requires actor_subject, an optional requested_by and no query")
+		return
+	}
+	out, err := d.Service.RevokeStaffInvitation(c.Request.Context(), principalOf(c), tenant, command, id, actor, requester)
 	if err != nil {
 		d.respondStaffInvitationErr(c, err)
 		return

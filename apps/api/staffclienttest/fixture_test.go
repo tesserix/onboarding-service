@@ -129,3 +129,84 @@ func TestRealOwnerFixtureRefusesAMailboxTheTenantAlreadyUses(t *testing.T) {
 		t.Fatalf("another tenant's account blocked creation: %v", err)
 	}
 }
+
+func TestRealOwnerFixtureAnotherAdminResendsAndRevokesAndRevocationStopsRecipientResend(t *testing.T) {
+	dsn, schema := os.Getenv("ONBOARDING_TEST_DSN"), os.Getenv("ONBOARDING_TEST_SCHEMA")
+	if dsn == "" || schema == "" {
+		t.Fatal("database integration requires canonical schema and isolated database")
+	}
+	tenant := uuid.New()
+	f := staffclienttest.New(t, dsn, schema, tenant)
+	inviter := staffclient.Scope{TenantID: tenant, CommandID: uuid.Must(uuid.NewV7()), ActorSubject: "TEST-inviter"}
+	input := staffcontract.StaffIdentityCreateInput{ActorSubject: inviter.ActorSubject, Email: "synthetic@example.invalid", GivenName: "Synthetic", FamilyName: "Staff", Reason: "Authorized fixture account"}
+	if _, err := f.Client.Create(t.Context(), inviter, input); err != nil {
+		t.Fatal(err)
+	}
+	withRequester := inviter
+	withRequester.RequestedBy = "TEST-inviter"
+	if _, err := f.Client.Create(t.Context(), withRequester, input); !errors.Is(err, staffclient.ErrInvalid) {
+		t.Fatal("creation accepted a requester it does not record")
+	}
+	first := uuid.Must(uuid.NewV7())
+	if receipt, err := f.Client.Deliver(t.Context(), inviter, first); err != nil || receipt.State != "email_action_required" {
+		t.Fatalf("first delivery: %v", err)
+	}
+	// The inviter left; another admin acts under the same immutable scope key.
+	other := inviter
+	other.RequestedBy = "TEST-other-admin"
+	if receipt, err := f.Client.Get(t.Context(), other); err != nil || receipt.ActorSubject != inviter.ActorSubject {
+		t.Fatalf("another admin could not read the receipt: %v", err)
+	}
+	if receipt, err := f.Client.Deliver(t.Context(), other, first); err != nil || receipt.State != "email_action_required" || f.Mails.Load() != 1 {
+		t.Fatalf("delivery replay by another admin: %v mails=%d", err, f.Mails.Load())
+	}
+	stale := f.Invitation()
+	recipient := func(action string, in staffcontract.StaffRecipientInput) (int, string) {
+		payload := map[string]string{"invitation_id": in.InvitationID.String(), "ticket": in.Ticket}
+		if action == "email" {
+			payload["code"] = in.Code
+		}
+		if action == "resend" {
+			payload["delivery_id"] = uuid.Must(uuid.NewV7()).String()
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/internal/v1/customer-signups/staff-invitations/"+action, bytes.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+staffclienttest.WorkloadToken)
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		f.Router.ServeHTTP(response, request)
+		var receipt staffcontract.StaffInvitationReceipt
+		_ = json.Unmarshal(response.Body.Bytes(), &receipt)
+		return response.Code, receipt.State
+	}
+	revocation := uuid.Must(uuid.NewV7())
+	revoked, err := f.Client.RevokeInvitation(t.Context(), other, revocation)
+	if err != nil || revoked.RevokedInvitationID == nil || *revoked.RevokedInvitationID != first {
+		t.Fatalf("revocation by another admin: %v", err)
+	}
+	if code, state := recipient("status", stale); code != 200 || state != "superseded" {
+		t.Fatalf("revoked link status: %d %s", code, state)
+	}
+	if code, _ := recipient("email", stale); code != 409 {
+		t.Fatalf("revoked link admitted a proof: %d", code)
+	}
+	if code, _ := recipient("resend", stale); code != 409 || f.Mails.Load() != 1 {
+		t.Fatalf("revoked invitation let the recipient resend: %d mails=%d", code, f.Mails.Load())
+	}
+	if again, err := f.Client.RevokeInvitation(t.Context(), other, revocation); err != nil || again.RevokedAt != revoked.RevokedAt {
+		t.Fatalf("revocation replay: %v", err)
+	}
+	// The next product delivery lifts the suspension. The fixture has no clock,
+	// so the owner's 60-second phase limit answers it here.
+	if _, err := f.Client.Deliver(t.Context(), other, uuid.Must(uuid.NewV7())); err == nil {
+		t.Fatal("a product delivery within 60 seconds bypassed the phase limit")
+	} else {
+		var limited staffclient.RateLimitError
+		if !errors.As(err, &limited) {
+			t.Fatalf("redelivery after revocation: %v", err)
+		}
+	}
+}

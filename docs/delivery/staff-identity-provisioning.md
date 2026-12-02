@@ -774,3 +774,15 @@ tests (duplicate, case variant, owner signup, another organisation allowed,
 claimed replay skipping the check, reserved mailbox, audit) run in hosted CI.
 The actual provider's v2 list response shape for this search is assumed from the
 same call tenant login uses; live acceptance remains open.
+
+## Another administrator and product revocation — 2026-12-02 (helivanta#1948 O2, O3)
+
+Receipt read, delivery and the new revocation accept an optional
+`requested_by`, recorded in audit detail and on delivery/revocation rows; the
+initiating actor stays the scope key. A product revocation supersedes every
+delivery so far and suspends recipient resend until the next product delivery;
+it is idempotent by revocation ID and audited. Schema: tesserix-k8s#1738
+(chart 0.3.68), pinned in CI to its branch commit until merged. Local tests
+cover the staff client's requester placement and revocation receipt binding;
+PostgreSQL store, HTTP and fixture tests (supersession, refused proof and
+resend, lifted suspension, late-retry safety, audit rollback) run in hosted CI.

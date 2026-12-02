@@ -25,11 +25,13 @@ func (d Deps) getStaffIdentity(c *gin.Context) {
 	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	body, _ := c.Get(bodyKey)
 	raw, _ := body.([]byte)
-	if err != nil || len(query) != 1 || len(query["actor_subject"]) != 1 || len(raw) != 0 {
-		abort(c, http.StatusBadRequest, "exactly one initiating actor query is required and no request body is allowed")
+	// requested_by (helivanta#1948) optionally names the current human; it is recorded, not a scope key.
+	requester, hasRequester := query["requested_by"]
+	if err != nil || len(query) != 1+len(requester) || len(query["actor_subject"]) != 1 || hasRequester && (len(requester) != 1 || requester[0] == "") || len(raw) != 0 {
+		abort(c, http.StatusBadRequest, "exactly one initiating actor query, an optional requested_by and no request body are allowed")
 		return
 	}
-	receipt, err := d.Service.StaffIdentityReceipt(c.Request.Context(), principalOf(c), tenant, command, query.Get("actor_subject"))
+	receipt, err := d.Service.StaffIdentityReceipt(c.Request.Context(), principalOf(c), tenant, command, query.Get("actor_subject"), query.Get("requested_by"))
 	if err != nil {
 		d.respondStaffIdentityErr(c, err)
 		return
@@ -73,6 +75,15 @@ func (d Deps) observeStaffIdentity(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, receipt)
+}
+
+// staffRequestFields decodes {actor_subject[, requested_by]} (helivanta#1948).
+func staffRequestFields(raw []byte) (string, string, error) {
+	fields, err := staffIdentityFields(raw, "actor_subject", "requested_by")
+	if err != nil {
+		fields, err = staffIdentityFields(raw, "actor_subject")
+	}
+	return fields["actor_subject"], fields["requested_by"], err
 }
 
 func staffObservationActor(raw []byte) (string, error) {
