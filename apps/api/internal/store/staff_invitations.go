@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -82,6 +83,18 @@ func lockStaffSetup(ctx context.Context, tx pgx.Tx, command uuid.UUID) (bool, er
 
 const staffInvitationColumns = `id,command_id,phase,created_at,expires_at,accepted_at,consumed_at,proof_uncertain`
 
+// currentStaffInvitation holds for attempt a when no later delivery and no
+// product revocation (helivanta#1948) has superseded it.
+const currentStaffInvitation = `NOT EXISTS(SELECT 1 FROM staff_identity_invitation_attempts b WHERE b.command_id=a.command_id AND b.sequence>a.sequence)
+ AND NOT EXISTS(SELECT 1 FROM staff_identity_invitation_revocations r WHERE r.command_id=a.command_id AND r.through_sequence>=a.sequence)`
+
+// staffResendSuspended holds when a revocation has no later product delivery.
+const staffResendSuspended = `EXISTS(SELECT 1 FROM staff_identity_invitation_revocations r WHERE r.command_id=$1
+ AND NOT EXISTS(SELECT 1 FROM staff_identity_invitation_attempts a WHERE a.command_id=$1 AND a.requested_by IS NOT NULL AND a.sequence>r.through_sequence))`
+
+// ErrStaffResendRevoked: the product revoked the invitation and has not delivered since.
+var ErrStaffResendRevoked = fmt.Errorf("%w: staff invitation revoked", ErrConflict)
+
 func scanStaffInvitation(row pgx.Row) (StaffInvitation, error) {
 	var v StaffInvitation
 	err := row.Scan(&v.ID, &v.CommandID, &v.Phase, &v.CreatedAt, &v.ExpiresAt, &v.AcceptedAt, &v.ConsumedAt, &v.ProofUncertain)
@@ -103,17 +116,23 @@ func (s *Store) StaffInvitationForCommand(ctx context.Context, scope StaffIdenti
 		if err != nil {
 			return err
 		}
+		if err = tx.QueryRow(ctx, `SELECT `+currentStaffInvitation+` FROM staff_identity_invitation_attempts a WHERE a.id=$1`, id).Scan(&v.Current); err != nil {
+			return err
+		}
 		return appendAudit(ctx, tx, event)
 	})
 	if err != nil {
 		return StaffInvitation{}, err
 	}
+	v.Superseded = !v.Current
 	v.Scope = scope
 	return v, nil
 }
 
 // PrepareStaffInvitation retains one dispatch before any native-code or mail call.
-func (s *Store) PrepareStaffInvitation(ctx context.Context, scope StaffIdentityScope, id uuid.UUID, hash []byte, phase string, event audit.Event) (StaffInvitation, bool, error) {
+// requestedBy names the product's current human; empty marks a recipient
+// resend, which a revocation without a later product delivery refuses.
+func (s *Store) PrepareStaffInvitation(ctx context.Context, scope StaffIdentityScope, id uuid.UUID, hash []byte, phase, requestedBy string, event audit.Event) (StaffInvitation, bool, error) {
 	var v StaffInvitation
 	claimed := false
 	if id.Version() != 7 || id.Variant() != uuid.RFC4122 || len(hash) != 32 || (phase != "email" && phase != "password") {
@@ -140,6 +159,15 @@ func (s *Store) PrepareStaffInvitation(ctx context.Context, scope StaffIdentityS
 		if completed {
 			return ErrConflict
 		}
+		if requestedBy == "" {
+			var suspended bool
+			if err = tx.QueryRow(ctx, `SELECT `+staffResendSuspended, scope.CommandID).Scan(&suspended); err != nil {
+				return err
+			}
+			if suspended {
+				return ErrStaffResendRevoked
+			}
+		}
 		var busy bool
 		var recent, day int
 		if err = tx.QueryRow(ctx, `SELECT lease_until>now() FROM staff_identity_setups WHERE command_id=$1 AND lease_until IS NOT NULL`, scope.CommandID).Scan(&busy); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -157,7 +185,7 @@ func (s *Store) PrepareStaffInvitation(ctx context.Context, scope StaffIdentityS
 		if recent > 0 {
 			return StaffInvitationRateLimit{60}
 		}
-		v, err = scanStaffInvitation(tx.QueryRow(ctx, `INSERT INTO staff_identity_invitation_attempts(id,command_id,token_hash,phase,expires_at) VALUES($1,$2,$3,$4,now()+interval '30 minutes') RETURNING `+staffInvitationColumns, id, scope.CommandID, hash, phase))
+		v, err = scanStaffInvitation(tx.QueryRow(ctx, `INSERT INTO staff_identity_invitation_attempts(id,command_id,token_hash,phase,expires_at,requested_by) VALUES($1,$2,$3,$4,now()+interval '30 minutes',NULLIF($5,'')) RETURNING `+staffInvitationColumns, id, scope.CommandID, hash, phase, requestedBy))
 		if err != nil {
 			return err
 		}
@@ -220,7 +248,7 @@ func (s *Store) StaffInvitationByTicket(ctx context.Context, id uuid.UUID, hash 
 		if _, err = invitationCommand(ctx, tx, v.Scope); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `SELECT password_configured_at IS NOT NULL,NOT EXISTS(SELECT 1 FROM staff_identity_invitation_attempts a JOIN staff_identity_invitation_attempts b ON a.command_id=b.command_id AND b.sequence>a.sequence WHERE a.id=$2) FROM staff_identity_setups WHERE command_id=$1`, v.CommandID, id).Scan(&v.PasswordConfigured, &v.Current)
+		return tx.QueryRow(ctx, `SELECT password_configured_at IS NOT NULL,(SELECT `+currentStaffInvitation+` FROM staff_identity_invitation_attempts a WHERE a.id=$2) FROM staff_identity_setups WHERE command_id=$1`, v.CommandID, id).Scan(&v.PasswordConfigured, &v.Current)
 	})
 	if err != nil {
 		return StaffInvitation{}, err
@@ -269,7 +297,7 @@ func (s *Store) ClaimStaffInvitationProof(ctx context.Context, id uuid.UUID, has
 		if result.RowsAffected() != 1 {
 			return ErrConflict
 		}
-		result, err = tx.Exec(ctx, `UPDATE staff_identity_invitation_attempts a SET proof_attempts=proof_attempts+1,proof_uncertain=true WHERE id=$1 AND token_hash=$2 AND consumed_at IS NULL AND expires_at>clock_timestamp() AND proof_attempts<10 AND NOT proof_uncertain AND NOT EXISTS(SELECT 1 FROM staff_identity_invitation_attempts b WHERE b.command_id=a.command_id AND b.sequence>a.sequence)`, id, hash)
+		result, err = tx.Exec(ctx, `UPDATE staff_identity_invitation_attempts a SET proof_attempts=proof_attempts+1,proof_uncertain=true WHERE id=$1 AND token_hash=$2 AND consumed_at IS NULL AND expires_at>clock_timestamp() AND proof_attempts<10 AND NOT proof_uncertain AND `+currentStaffInvitation, id, hash)
 		if err != nil {
 			return err
 		}
@@ -305,4 +333,55 @@ func (s *Store) FinishStaffInvitationProof(ctx context.Context, proof StaffInvit
 		}
 		return appendAudit(ctx, tx, event)
 	})
+}
+
+// StaffInvitationRevocation is an immutable product revocation (helivanta#1948).
+type StaffInvitationRevocation struct {
+	ID, CommandID       uuid.UUID
+	RevokedInvitationID *uuid.UUID
+	RequestedBy         string
+	CreatedAt           time.Time
+}
+
+// RevokeStaffInvitation supersedes every delivery so far and suspends recipient
+// resend until the next product delivery. The revocation ID is the idempotency
+// key: a retry returns the retained revocation and never revokes a newer delivery.
+func (s *Store) RevokeStaffInvitation(ctx context.Context, scope StaffIdentityScope, id uuid.UUID, requestedBy string, event audit.Event) (StaffInvitationRevocation, error) {
+	var v StaffInvitationRevocation
+	if id.Version() != 7 || id.Variant() != uuid.RFC4122 || requestedBy == "" {
+		return v, ErrConflict
+	}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := invitationCommand(ctx, tx, scope); err != nil {
+			return err
+		}
+		// Serializes with deliveries and proof claims on the same setup row.
+		if _, err := lockStaffSetup(ctx, tx, scope.CommandID); err != nil {
+			return err
+		}
+		var through int64
+		err := tx.QueryRow(ctx, `INSERT INTO staff_identity_invitation_revocations(id,command_id,through_sequence,requested_by)
+ SELECT $1,$2,coalesce(max(sequence),0),$3 FROM staff_identity_invitation_attempts WHERE command_id=$2
+ ON CONFLICT(id) DO NOTHING RETURNING through_sequence`, id, scope.CommandID, requestedBy).Scan(&through)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A retained revocation; one of another command stays invisible.
+			event.Action += ".replay"
+		} else if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `SELECT r.id,r.command_id,r.requested_by,r.created_at,a.id FROM staff_identity_invitation_revocations r
+ LEFT JOIN staff_identity_invitation_attempts a ON a.command_id=r.command_id AND a.sequence=r.through_sequence
+ WHERE r.id=$1 AND r.command_id=$2`, id, scope.CommandID).Scan(&v.ID, &v.CommandID, &v.RequestedBy, &v.CreatedAt, &v.RevokedInvitationID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return appendAudit(ctx, tx, event)
+	})
+	if err != nil {
+		return StaffInvitationRevocation{}, err
+	}
+	return v, nil
 }

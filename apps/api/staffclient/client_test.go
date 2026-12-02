@@ -90,3 +90,83 @@ func TestClientMapsOnlyTheContactInUseProblemToErrContactInUse(t *testing.T) {
 		})
 	}
 }
+
+func TestClientSendsTheRequesterOnlyWhereTheOwnerRecordsIt(t *testing.T) {
+	tenant, command, revocation, delivery := uuid.New(), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	scope := Scope{TenantID: tenant, CommandID: command, ActorSubject: "TEST-owner", RequestedBy: "TEST-other-admin"}
+	var seen []string
+	client, err := New(Config{Endpoint: "http://onboarding-api.onboarding.svc.cluster.local:8080", ProductKey: "helivanta", Tokens: tokenSource(func(context.Context) (string, error) { return "token", nil }), HTTP: &http.Client{Transport: responseTransport(func(req *http.Request) (*http.Response, error) {
+		var body []byte
+		if req.Body != nil {
+			body, _ = io.ReadAll(req.Body)
+		}
+		seen = append(seen, req.Method+" "+req.URL.Path+"?"+req.URL.RawQuery+" "+string(body))
+		response := `{"state":"email_action_required","invitation_id":"` + delivery.String() + `","phase":"email","expires_at":"2099-01-01T00:00:00Z"}`
+		switch {
+		case strings.Contains(req.URL.Path, "/invitation-revocations/"):
+			response = `{"schema_version":1,"revocation_id":"` + revocation.String() + `","command_id":"` + command.String() + `","revoked_invitation_id":"` + delivery.String() + `","revoked_at":"2026-12-02T00:00:00Z"}`
+		case req.Method == http.MethodGet:
+			response = `{"schema_version":1,"command_id":"` + command.String() + `","tenant_id":"` + tenant.String() + `","product_key":"helivanta","actor_subject":"TEST-owner","command_state":"prepared","prepared_at":"2026-12-01T00:00:00Z"}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response))}, nil
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.Get(t.Context(), scope); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.Deliver(t.Context(), scope, delivery); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := client.RevokeInvitation(t.Context(), scope, revocation); err != nil || *r.RevokedInvitationID != delivery {
+		t.Fatal(err)
+	}
+	want := []string{
+		"GET /v1/orgs/" + tenant.String() + "/staff-identities/" + command.String() + "?actor_subject=TEST-owner&requested_by=TEST-other-admin ",
+		"PUT /v1/orgs/" + tenant.String() + "/staff-identities/" + command.String() + "/invitations/" + delivery.String() + "? " + `{"actor_subject":"TEST-owner","requested_by":"TEST-other-admin"}`,
+		"PUT /v1/orgs/" + tenant.String() + "/staff-identities/" + command.String() + "/invitation-revocations/" + revocation.String() + "? " + `{"actor_subject":"TEST-owner","requested_by":"TEST-other-admin"}`,
+	}
+	if strings.Join(seen, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("requests:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
+	}
+	in := staffcontract.StaffIdentityCreateInput{ActorSubject: "TEST-owner", Email: "synthetic@example.invalid", GivenName: "Synthetic", FamilyName: "Staff", Reason: "Synthetic"}
+	if _, err = client.Create(t.Context(), scope, in); !errors.Is(err, ErrInvalid) {
+		t.Fatal("creation silently dropped the requester")
+	}
+	if _, err = client.Observe(t.Context(), scope); !errors.Is(err, ErrInvalid) {
+		t.Fatal("observation silently dropped the requester")
+	}
+	if _, err = client.GetAccountUnlock(t.Context(), scope); !errors.Is(err, ErrInvalid) {
+		t.Fatal("unlock silently dropped the requester")
+	}
+	bad := scope
+	bad.RequestedBy = "bad id"
+	if _, err = client.Get(t.Context(), bad); !errors.Is(err, ErrInvalid) || len(seen) != 3 {
+		t.Fatal("malformed requester reached the owner")
+	}
+}
+
+func TestClientRejectsAnUnboundRevocationReceipt(t *testing.T) {
+	tenant, command, revocation := uuid.New(), uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	scope := Scope{TenantID: tenant, CommandID: command, ActorSubject: "TEST-owner"}
+	for name, body := range map[string]string{
+		"other revocation": `{"schema_version":1,"revocation_id":"` + uuid.Must(uuid.NewV7()).String() + `","command_id":"` + command.String() + `","revoked_at":"2026-12-02T00:00:00Z"}`,
+		"other command":    `{"schema_version":1,"revocation_id":"` + revocation.String() + `","command_id":"` + uuid.Must(uuid.NewV7()).String() + `","revoked_at":"2026-12-02T00:00:00Z"}`,
+		"future":           `{"schema_version":1,"revocation_id":"` + revocation.String() + `","command_id":"` + command.String() + `","revoked_at":"2999-01-01T00:00:00Z"}`,
+		"non-v7 delivery":  `{"schema_version":1,"revocation_id":"` + revocation.String() + `","command_id":"` + command.String() + `","revoked_invitation_id":"` + uuid.NewString() + `","revoked_at":"2026-12-02T00:00:00Z"}`,
+		"unknown field":    `{"schema_version":1,"revocation_id":"` + revocation.String() + `","command_id":"` + command.String() + `","revoked_at":"2026-12-02T00:00:00Z","requested_by":"x"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, err := New(Config{Endpoint: "http://onboarding-api.onboarding.svc.cluster.local:8080", ProductKey: "helivanta", Tokens: tokenSource(func(context.Context) (string, error) { return "token", nil }), HTTP: &http.Client{Transport: responseTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = client.RevokeInvitation(t.Context(), scope, revocation); !errors.Is(err, ErrProtocol) {
+				t.Fatalf("unbound receipt accepted: %v", err)
+			}
+		})
+	}
+}

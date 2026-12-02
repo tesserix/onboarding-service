@@ -29,8 +29,14 @@ The separate operator recovery operations below require current verified human
 console authority and do not fabricate or impersonate a product principal.
 
 Commands bind product machine, tenant and initiating human. Exact reads/retries
-must retain that actor; another actor needs the separately authorized recovery
-workflow. Source organisation/project identifiers come from fresh canonical
+must retain that actor as the immutable scope key; a changed initiator needs the
+separately authorized recovery workflow. The receipt read, invitation delivery
+and invitation revocation (helivanta#1948) also accept an optional
+`requested_by`: the current product-authorised human acting on that command,
+for example another administrator after the inviter left. It never widens or
+replaces the `actor_subject` scope; it is recorded in the audit detail and, for
+deliveries and revocations, on the row. Absent, it is the initiating actor. As
+with the actor, the product must have authorized that human first. Source organisation/project identifiers come from fresh canonical
 owner verification, never from request fields. No lookup by email, foreign
 account enumeration, credentials or private contact response is provided.
 All responses are `Cache-Control: no-store`; the expiring generic HTTP replay
@@ -319,7 +325,7 @@ new explicit-return-code path; repeat native/consumer acceptance before rollout.
 ## Protected state and fresh observation
 
 `GET /v1/orgs/{tenant}/staff-identities/{command}?actor_subject={initiator}`
-reads the exact retained command receipt under current owner authorization and
+(optionally `&requested_by={current human}`, at most once) reads the exact retained command receipt under current owner authorization and
 records disclosure audit. It performs no provider creation. The actor query is a
 scope precondition from the accountable product, not a human-authentication
 mechanism. Additional/repeated query fields are invalid.

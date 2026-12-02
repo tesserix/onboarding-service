@@ -77,14 +77,31 @@ func (s *Service) staffIdentityScope(ctx context.Context, p authz.Principal, ten
 		ProviderProjectID: proof.ProjectID}, nil
 }
 
+type staffRequesterKey struct{}
+
+// staffRequester resolves the current product-authorised human (helivanta#1948).
+// The initiating actor stays the immutable scope key; the requester is only
+// recorded. Absent means the initiator.
+func staffRequester(ctx context.Context, actor, requester string) (context.Context, string, error) {
+	if requester == "" {
+		requester = actor
+	}
+	if !enrolSourceID.MatchString(requester) {
+		return ctx, "", ErrInvalid
+	}
+	return context.WithValue(ctx, staffRequesterKey{}, requester), requester, nil
+}
+
 func staffIdentityEvent(ctx context.Context, p authz.Principal, scope store.StaffIdentityScope, action string, observation *StaffIdentityCurrentState) audit.Event {
+	requester, _ := ctx.Value(staffRequesterKey{}).(string)
 	return audit.Event{ActorType: actorType(p), ActorID: p.Subject, ProductKey: p.ProductKey,
 		OrgID: scope.OrgID.String(), Target: scope.CommandID.String(), Action: action,
 		Outcome: audit.OutcomeSuccess, RequestID: RequestIDFrom(ctx),
 		Detail: encodeDetail(struct {
 			ActorSubject string                     `json:"actor_subject"`
+			RequestedBy  string                     `json:"requested_by,omitempty"`
 			Observation  *StaffIdentityCurrentState `json:"observation,omitempty"`
-		}{scope.ActorSubject, observation})}
+		}{scope.ActorSubject, requester, observation})}
 }
 
 func (s *Service) readStaffIdentity(ctx context.Context, p authz.Principal, scope store.StaffIdentityScope, action string, observation *StaffIdentityCurrentState) (store.StaffIdentityOperation, error) {
@@ -101,12 +118,15 @@ func (s *Service) readStaffIdentity(ctx context.Context, p authz.Principal, scop
 }
 
 // StaffIdentityReceipt reauthorizes and audits an exact immutable command-state read.
-func (s *Service) StaffIdentityReceipt(ctx context.Context, p authz.Principal, tenant, command uuid.UUID, actor string) (StaffIdentityReceipt, error) {
+func (s *Service) StaffIdentityReceipt(ctx context.Context, p authz.Principal, tenant, command uuid.UUID, actor, requester string) (StaffIdentityReceipt, error) {
 	empty := StaffIdentityReceipt{}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityRead)
 	if err != nil {
+		return empty, err
+	}
+	if ctx, _, err = staffRequester(ctx, actor, requester); err != nil {
 		return empty, err
 	}
 	op, err := s.readStaffIdentity(ctx, p, scope, "staff.identity.read", nil)

@@ -501,3 +501,26 @@ func TestStaffIdentityObservationRequiresClosedActorInputAndDispatch(t *testing.
 		})
 	}
 }
+
+func TestStaffIdentityReceiptRecordsTheCurrentRequesterUnderTheInitiatorScope(t *testing.T) {
+	h := newHarness(t, onboarding.WithStaffIdentity("planning-poker", staffSource{}))
+	command := preparedStaffIdentity(t, h)
+	base := staffIdentityPath(command) + "?actor_subject=TEST-admin"
+	rec := h.do(t, http.MethodGet, base+"&requested_by=TEST-other-admin", productToken, "")
+	if rec.Code != http.StatusOK || decode(t, rec)["actor_subject"] != "TEST-admin" {
+		t.Fatalf("another admin's read: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	records, err := h.store.AuditSearch(t.Context(), store.AuditFilter{OrgID: &command.OrgID, Action: "staff.identity.read"}, 10)
+	if err != nil || len(records) != 1 || !strings.Contains(records[0].Detail, `"requested_by":"TEST-other-admin"`) || !strings.Contains(records[0].Detail, `"actor_subject":"TEST-admin"`) {
+		t.Fatalf("read audit lacks the requester: %+v %v", records, err)
+	}
+	for _, query := range []string{"&requested_by=", "&requested_by=bad%20id", "&requested_by=TEST-a&requested_by=TEST-b", "&requester=TEST-other-admin"} {
+		if rec := h.do(t, http.MethodGet, base+query, productToken, ""); rec.Code != http.StatusBadRequest {
+			t.Fatalf("query %q: status=%d", query, rec.Code)
+		}
+	}
+	// The requester never widens the immutable initiator scope.
+	if rec := h.do(t, http.MethodGet, staffIdentityPath(command)+"?actor_subject=TEST-other-admin&requested_by=TEST-admin", productToken, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("requester widened scope: status=%d", rec.Code)
+	}
+}

@@ -19,6 +19,7 @@ import (
 
 type StaffInvitationReceipt = staffcontract.StaffInvitationReceipt
 type StaffRecipientInput = staffcontract.StaffRecipientInput
+type StaffInvitationRevocationReceipt = staffcontract.StaffInvitationRevocationReceipt
 
 func staffInvitationError(err error) error {
 	var limited store.StaffInvitationRateLimit
@@ -79,17 +80,47 @@ func (s *Service) staffSetupSource(ctx context.Context, p authz.Principal, scope
 	return op, proof, configured || completed.PasswordConfigured, nil
 }
 
-func (s *Service) DeliverStaffInvitation(ctx context.Context, p authz.Principal, tenant, command, id uuid.UUID, actor string) (StaffInvitationReceipt, error) {
+// DeliverStaffInvitation sends or replays a product delivery. requester is the
+// current product-authorised human; empty means the initiating actor.
+func (s *Service) DeliverStaffInvitation(ctx context.Context, p authz.Principal, tenant, command, id uuid.UUID, actor, requester string) (StaffInvitationReceipt, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityCreate)
 	if err != nil {
 		return StaffInvitationReceipt{}, err
 	}
-	return s.deliverStaffInvitation(ctx, p, scope, id)
+	if ctx, requester, err = staffRequester(ctx, actor, requester); err != nil {
+		return StaffInvitationReceipt{}, err
+	}
+	return s.deliverStaffInvitation(ctx, p, scope, id, requester)
 }
 
-func (s *Service) deliverStaffInvitation(ctx context.Context, p authz.Principal, scope store.StaffIdentityScope, id uuid.UUID) (StaffInvitationReceipt, error) {
+// RevokeStaffInvitation supersedes the current delivery and suspends recipient
+// resend until the product's next delivery (helivanta#1948). It is owner-side
+// only and idempotent by revocation ID.
+func (s *Service) RevokeStaffInvitation(ctx context.Context, p authz.Principal, tenant, command, id uuid.UUID, actor, requester string) (StaffInvitationRevocationReceipt, error) {
+	var empty StaffInvitationRevocationReceipt
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if id.Version() != 7 || id.Variant() != uuid.RFC4122 {
+		return empty, ErrInvalid
+	}
+	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityCreate)
+	if err != nil {
+		return empty, err
+	}
+	if ctx, requester, err = staffRequester(ctx, actor, requester); err != nil {
+		return empty, err
+	}
+	v, err := s.store.RevokeStaffInvitation(ctx, scope, id, requester, staffIdentityEvent(ctx, p, scope, "staff.invitation.revoked", nil))
+	if err != nil {
+		return empty, staffInvitationError(err)
+	}
+	return StaffInvitationRevocationReceipt{SchemaVersion: 1, RevocationID: v.ID, CommandID: v.CommandID, RevokedInvitationID: v.RevokedInvitationID, RevokedAt: v.CreatedAt}, nil
+}
+
+// requester is empty only for a recipient resend.
+func (s *Service) deliverStaffInvitation(ctx context.Context, p authz.Principal, scope store.StaffIdentityScope, id uuid.UUID, requester string) (StaffInvitationReceipt, error) {
 	var empty StaffInvitationReceipt
 	if id.Version() != 7 || id.Variant() != uuid.RFC4122 {
 		return empty, ErrInvalid
@@ -120,7 +151,7 @@ func (s *Service) deliverStaffInvitation(ctx context.Context, p authz.Principal,
 	}
 	hash := sha256.Sum256(raw[:])
 	event.Action = "staff.invitation.dispatch"
-	row, claimed, err := s.store.PrepareStaffInvitation(ctx, scope, id, hash[:], phase, event)
+	row, claimed, err := s.store.PrepareStaffInvitation(ctx, scope, id, hash[:], phase, requester, event)
 	if err != nil {
 		return empty, staffInvitationError(err)
 	}
@@ -250,7 +281,7 @@ func (s *Service) StaffRecipient(ctx context.Context, in StaffRecipientInput, ac
 		return r, nil
 	}
 	if action == "resend" {
-		return s.deliverStaffInvitation(ctx, p, v.Scope, *in.DeliveryID)
+		return s.deliverStaffInvitation(ctx, p, v.Scope, *in.DeliveryID, "")
 	}
 	if action != v.Phase || action != "email" && action != "password" || r.State == "expired" || v.ConsumedAt != nil || !v.Current {
 		return empty, ErrConflict

@@ -257,6 +257,7 @@ func (d Deps) idempotency() gin.HandlerFunc {
 		}
 		switch path {
 		case "/v1/orgs/:id/staff-identities/:commandId/observations",
+			"/v1/orgs/:id/staff-identities/:commandId/invitation-revocations/:revocationId",
 			"/v1/orgs/:id/staff-identities/:commandId":
 			c.Next()
 			return

@@ -8,7 +8,11 @@ creation, source evidence and recovery. Setup grants no business access.
 
 `PUT /v1/orgs/:id/staff-identities/:commandId/invitations/:invitationId`
 requires the registered product principal, current canonical/source binding and
-the closed body `{"actor_subject":"<initiating actor>"}`. Both IDs are UUIDv7.
+the closed body `{"actor_subject":"<initiating actor>"}`, optionally with
+`"requested_by":"<current product-authorised human>"` (helivanta#1948). The
+initiator stays the scope key; the requester (default: the initiator) is stored
+on a new delivery and in its audit, so another administrator can resend after
+the inviter leaves. Recipient resends store no requester. Both IDs are UUIDv7.
 Only a confirmed creation without a closed/replaced recovery can receive a link.
 The server chooses email or password from native state. Configured accounts
 receive no further setup mail. The administrator receives state, phase, expiry
@@ -51,6 +55,31 @@ Duplicate delivery IDs return retained state without sending. Provider acceptanc
 is not inbox delivery. Limit proof to ten attempts/delivery and serialize per
 account with a bounded lease. Codes, passwords and raw tickets are not persisted.
 State changes and disclosure require audit; dependency failures fail closed.
+
+## Product revocation (helivanta#1948)
+
+`PUT /v1/orgs/:id/staff-identities/:commandId/invitation-revocations/:revocationId`
+takes the same principal, binding and closed body as delivery
+(`actor_subject`, optional `requested_by`); the revocation ID is a
+product-generated UUIDv7 and the idempotency key. It supersedes every delivery
+made so far: their links answer `superseded`, refuse email/password proof (409)
+and the product's delivery receipt for them reads `superseded`. Recipient
+`resend` from any link of that command is refused (409) until the product's
+next delivery, which lifts the suspension and stays subject to the usual
+limits. HTTP 200 returns `schema_version`, `revocation_id`, `command_id`,
+optional `revoked_invitation_id` (the delivery that was current; absent when
+none existed) and `revoked_at`. A retry with the same ID returns the retained
+revocation and never revokes a later delivery; a new ID revokes whatever is
+current then. Each revocation and replay is audited
+(`staff.invitation.revoked`, `staff.invitation.revoked.replay`) with the
+requester. It is owner-side only: no native call, mail or account change. A
+proof already in flight when the revocation commits may still finish; a native
+code sent in a revoked message is refused by these routes but is not cancelled
+in the provider. Unknown or foreign revocation IDs are 404; the route never
+uses the generic replay cache. Requires
+[tesserix-k8s #1738](https://github.com/tesserix/tesserix-k8s/pull/1738)
+(chart 0.3.68): `staff_identity_invitation_attempts.requested_by` and
+`staff_identity_invitation_revocations`.
 
 The additive schema prerequisite is chart 0.3.64 in
 [tesserix-k8s #1672](https://github.com/tesserix/tesserix-k8s/pull/1672).

@@ -51,6 +51,17 @@ func (v StaffInvitationReceipt) Validate() error {
 	return nil
 }
 
+// StaffInvitationRevocationReceipt confirms a product revocation (helivanta#1948).
+// RevokedInvitationID is the delivery it superseded, absent when none existed.
+// Recipient resend stays suspended until the product's next delivery.
+type StaffInvitationRevocationReceipt struct {
+	SchemaVersion       int        `json:"schema_version"`
+	RevocationID        uuid.UUID  `json:"revocation_id"`
+	CommandID           uuid.UUID  `json:"command_id"`
+	RevokedInvitationID *uuid.UUID `json:"revoked_invitation_id,omitempty"`
+	RevokedAt           time.Time  `json:"revoked_at"`
+}
+
 type StaffRecipientInput struct {
 	InvitationID uuid.UUID  `json:"invitation_id"`
 	Ticket       string     `json:"ticket"`

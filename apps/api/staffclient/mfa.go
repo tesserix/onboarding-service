@@ -23,7 +23,8 @@ func (c *Client) mfaRequest(ctx context.Context, s Scope, method, suffix string,
 
 // ownerCommand calls one private Helivanta Staff command collection.
 func (c *Client) ownerCommand(ctx context.Context, s Scope, collection, method, suffix string, in, out any) error {
-	if c == nil || c.product != "helivanta" || !s.valid() {
+	// These commands take no requester: refuse rather than silently drop it.
+	if c == nil || c.product != "helivanta" || !s.valid() || s.RequestedBy != "" {
 		return ErrInvalid
 	}
 	return c.ownerPath(ctx, method, "/v1/orgs/"+s.TenantID.String()+collection+s.CommandID.String()+suffix, in, out)

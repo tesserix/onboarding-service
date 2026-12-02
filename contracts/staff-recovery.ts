@@ -31,6 +31,14 @@ export type StaffInvitationReceipt = {
   organization_id?: string;
 };
 
+export type StaffInvitationRevocationReceipt = {
+  schema_version: number;
+  revocation_id: string;
+  command_id: string;
+  revoked_invitation_id?: string;
+  revoked_at: string;
+};
+
 export type StaffRecipientInput = {
   invitation_id: string;
   ticket: string;
