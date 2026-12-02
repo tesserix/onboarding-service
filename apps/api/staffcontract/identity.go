@@ -6,6 +6,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// StaffContactInUseProblem is the last path segment of the 409 problem type
+// returned when the organisation already has an account for the mailbox, or
+// another command reserved it. No account was created.
+const StaffContactInUseProblem = "staff-contact-in-use"
+
 type StaffIdentityReceipt struct {
 	SchemaVersion      int        `json:"schema_version"`
 	CommandID          uuid.UUID  `json:"command_id"`

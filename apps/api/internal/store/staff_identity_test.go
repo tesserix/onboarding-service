@@ -399,7 +399,7 @@ func TestStaffIdentityPreparationReservesContactAcrossDifferentCommands(t *testi
 	second.Email = "staff.contact@EXAMPLE.invalid"
 	event.Target = second.ID.String()
 	event.RequestID = second.ID.String()
-	if _, err := s.PrepareStaffIdentity(t.Context(), second, event); !errors.Is(err, ErrIdempotencyConflict) {
+	if _, err := s.PrepareStaffIdentity(t.Context(), second, event); !errors.Is(err, ErrContactReserved) || !errors.Is(err, ErrIdempotencyConflict) {
 		t.Fatalf("different command duplicated a reserved contact: %v", err)
 	}
 	var count int
@@ -478,7 +478,7 @@ func TestStaffIdentityHistoricalCommandCannotAcquireMissingContactClaim(t *testi
 	if _, err := s.pool.Exec(t.Context(), `DELETE FROM staff_identity_contact_claims WHERE root_command_id=$1`, command.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PrepareStaffIdentity(t.Context(), command, event); !errors.Is(err, ErrIdempotencyConflict) {
+	if _, err := s.PrepareStaffIdentity(t.Context(), command, event); !errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrContactReserved) {
 		t.Fatalf("historical command acquired a new root: %v", err)
 	}
 	if claimed, err := s.ClaimStaffIdentityDispatch(t.Context(), prepared, event); !errors.Is(err, ErrIdempotencyConflict) || claimed {
@@ -548,5 +548,22 @@ func TestStaffIdentityDispatchIsClaimedOnceAcrossConcurrentRequests(t *testing.T
 	records, err := s.AuditSearch(ctx, AuditFilter{RequestID: id.String(), Action: event.Action}, 10)
 	if err != nil || len(records) != 1 {
 		t.Fatalf("dispatch audit is not exactly once: count=%d err=%v", len(records), err)
+	}
+}
+
+func TestStaffIdentityDispatchClaimedReportsOnlyAClaimedCommand(t *testing.T) {
+	s, command, event := staffIdentityFixture(t)
+	prepared, err := s.PrepareStaffIdentity(t.Context(), command, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := s.StaffIdentityDispatchClaimed(t.Context(), prepared.ID); err != nil || claimed {
+		t.Fatalf("prepared command reported a dispatch: claimed=%v err=%v", claimed, err)
+	}
+	if claimed, err := s.ClaimStaffIdentityDispatch(t.Context(), prepared, event); err != nil || !claimed {
+		t.Fatalf("dispatch claim: claimed=%v err=%v", claimed, err)
+	}
+	if claimed, err := s.StaffIdentityDispatchClaimed(t.Context(), prepared.ID); err != nil || !claimed {
+		t.Fatalf("claimed command reported no dispatch: claimed=%v err=%v", claimed, err)
 	}
 }

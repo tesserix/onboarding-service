@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -25,8 +26,11 @@ var (
 	ErrProtocol    = errors.New("staff identity response could not be verified")
 	ErrNotFound    = errors.New("staff identity command not found")
 	ErrConflict    = errors.New("staff identity command changed or needs review")
-	idPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$`)
-	productPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	// ErrContactInUse is an ErrConflict: the organisation already has an account
+	// for the mailbox, so no account was created.
+	ErrContactInUse = fmt.Errorf("%w: the organisation already has an account with this email", ErrConflict)
+	idPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$`)
+	productPattern  = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 )
 
 type TokenSource interface {
@@ -114,6 +118,13 @@ func (c *Client) request(ctx context.Context, s Scope, method, suffix string, in
 	case 400:
 		return ErrInvalid
 	case 409:
+		var problem struct {
+			Type string `json:"type"`
+		}
+		data, err := io.ReadAll(io.LimitReader(response.Body, 4097))
+		if err == nil && len(data) <= 4096 && json.Unmarshal(data, &problem) == nil && problem.Type == "https://onboard.tesserix.app/problems/"+staffcontract.StaffContactInUseProblem {
+			return ErrContactInUse
+		}
 		return ErrConflict
 	case 429:
 		n, err := strconv.Atoi(response.Header.Get("Retry-After"))

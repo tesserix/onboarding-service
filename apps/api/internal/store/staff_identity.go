@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -112,7 +113,7 @@ func (s *Store) PrepareStaffIdentity(ctx context.Context, c StaffIdentityCommand
 			return err
 		}
 		if claim.RowsAffected() != 1 {
-			return ErrIdempotencyConflict
+			return ErrContactReserved
 		}
 		return appendAudit(ctx, tx, event)
 	})
@@ -120,6 +121,17 @@ func (s *Store) PrepareStaffIdentity(ctx context.Context, c StaffIdentityCommand
 		return StaffIdentityCommand{}, err
 	}
 	return result, nil
+}
+
+// ErrContactReserved: another command's permanent root already holds this
+// mailbox in the organisation.
+var ErrContactReserved = fmt.Errorf("%w: staff contact reserved by another command", ErrIdempotencyConflict)
+
+// StaffIdentityDispatchClaimed reports whether a creation may already have been sent.
+func (s *Store) StaffIdentityDispatchClaimed(ctx context.Context, command uuid.UUID) (bool, error) {
+	var claimed bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM staff_identity_dispatches WHERE command_id=$1)`, command).Scan(&claimed)
+	return claimed, err
 }
 
 // ClaimStaffIdentityDispatch commits the sole permission to attempt provider creation.

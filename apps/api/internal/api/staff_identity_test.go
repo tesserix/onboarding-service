@@ -21,6 +21,14 @@ import (
 type staffSource struct {
 	observe func(context.Context, zitadel.StaffIdentityInput, time.Time) (zitadel.StaffIdentityObservation, error)
 	create  func(context.Context, zitadel.StaffIdentityInput) (zitadel.StaffIdentityCreated, error)
+	inUse   func(org, email, own string) (bool, error)
+}
+
+func (s staffSource) StaffContactInUse(_ context.Context, org, email, own string) (bool, error) {
+	if s.inUse == nil {
+		return false, nil
+	}
+	return s.inUse(org, email, own)
 }
 
 func (s staffSource) CreateStaffIdentity(ctx context.Context, in zitadel.StaffIdentityInput) (zitadel.StaffIdentityCreated, error) {

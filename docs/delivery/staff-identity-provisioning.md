@@ -761,3 +761,16 @@ one URLSearchParams-compatible fragment encoding preserves the exact code. The
 sender now addresses organisation administrators for both hospital and independent
 pharmacy workspaces. Sender/provider race tests pass. This remains draft transport
 and adapter work, not a delivered production invitation or recipient acceptance.
+
+## Mailbox already in use — 2026-12-02 (helivanta#1948 O1)
+
+Creation now refuses with 409 `staff-contact-in-use` when the source
+organisation already has another account for the mailbox, checked through the
+provider before the dispatch claim and under the held contact root, and also
+when another command's root reserves it. Local tests cover the adapter's
+search shape, own-ID exclusion, any-state/unverified matches and fail-closed
+answers, and the staff client's problem mapping. PostgreSQL HTTP and fixture
+tests (duplicate, case variant, owner signup, another organisation allowed,
+claimed replay skipping the check, reserved mailbox, audit) run in hosted CI.
+The actual provider's v2 list response shape for this search is assumed from the
+same call tenant login uses; live acceptance remains open.

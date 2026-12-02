@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/tesserix/onboarding-service/api/staffcontract"
 )
 
 type tokenSource func(context.Context) (string, error)
@@ -60,5 +61,32 @@ func TestClientBoundsResponsesAndDoesNotExposeProviderCredentials(t *testing.T) 
 		if _, err = New(Config{Endpoint: endpoint, ProductKey: "helivanta", Tokens: client.tokens}); err == nil {
 			t.Fatal("untrusted owner destination accepted")
 		}
+	}
+}
+
+func TestClientMapsOnlyTheContactInUseProblemToErrContactInUse(t *testing.T) {
+	scope := Scope{TenantID: uuid.New(), CommandID: uuid.Must(uuid.NewV7()), ActorSubject: "TEST-owner"}
+	in := staffcontract.StaffIdentityCreateInput{ActorSubject: "TEST-owner", Email: "synthetic@example.invalid", GivenName: "Synthetic", FamilyName: "Staff", Reason: "Synthetic"}
+	for _, tc := range []struct {
+		name, body string
+		want       error
+	}{
+		{"in use", `{"type":"https://onboard.tesserix.app/problems/staff-contact-in-use","status":409}`, ErrContactInUse},
+		{"changed command", `{"type":"https://onboard.tesserix.app/problems/Conflict","status":409}`, ErrConflict},
+		{"foreign problem host", `{"type":"https://evil.example/problems/staff-contact-in-use"}`, ErrConflict},
+		{"unreadable", "private-provider-body", ErrConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := New(Config{Endpoint: "http://onboarding-api.onboarding.svc.cluster.local:8080", ProductKey: "helivanta", Tokens: tokenSource(func(context.Context) (string, error) { return "token", nil }), HTTP: &http.Client{Transport: responseTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 409, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Create(t.Context(), scope, in)
+			if !errors.Is(err, tc.want) || !errors.Is(err, ErrConflict) || (tc.want == ErrConflict && errors.Is(err, ErrContactInUse)) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
