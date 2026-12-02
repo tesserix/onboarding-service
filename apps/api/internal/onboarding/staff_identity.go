@@ -122,12 +122,11 @@ func (s *Service) StaffIdentityReceipt(ctx context.Context, p authz.Principal, t
 	empty := StaffIdentityReceipt{}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	ctx, _, err := staffRequester(ctx, actor, requester)
+	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityRead)
 	if err != nil {
 		return empty, err
 	}
-	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityRead)
-	if err != nil {
+	if ctx, _, err = staffRequester(ctx, actor, requester); err != nil {
 		return empty, err
 	}
 	op, err := s.readStaffIdentity(ctx, p, scope, "staff.identity.read", nil)

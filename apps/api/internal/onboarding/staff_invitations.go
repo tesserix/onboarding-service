@@ -85,12 +85,11 @@ func (s *Service) staffSetupSource(ctx context.Context, p authz.Principal, scope
 func (s *Service) DeliverStaffInvitation(ctx context.Context, p authz.Principal, tenant, command, id uuid.UUID, actor, requester string) (StaffInvitationReceipt, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	ctx, requester, err := staffRequester(ctx, actor, requester)
+	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityCreate)
 	if err != nil {
 		return StaffInvitationReceipt{}, err
 	}
-	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityCreate)
-	if err != nil {
+	if ctx, requester, err = staffRequester(ctx, actor, requester); err != nil {
 		return StaffInvitationReceipt{}, err
 	}
 	return s.deliverStaffInvitation(ctx, p, scope, id, requester)
@@ -106,12 +105,11 @@ func (s *Service) RevokeStaffInvitation(ctx context.Context, p authz.Principal, 
 	if id.Version() != 7 || id.Variant() != uuid.RFC4122 {
 		return empty, ErrInvalid
 	}
-	ctx, requester, err := staffRequester(ctx, actor, requester)
+	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityCreate)
 	if err != nil {
 		return empty, err
 	}
-	scope, err := s.staffIdentityScope(ctx, p, tenant, command, actor, authz.ActionStaffIdentityCreate)
-	if err != nil {
+	if ctx, requester, err = staffRequester(ctx, actor, requester); err != nil {
 		return empty, err
 	}
 	v, err := s.store.RevokeStaffInvitation(ctx, scope, id, requester, staffIdentityEvent(ctx, p, scope, "staff.invitation.revoked", nil))
