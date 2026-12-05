@@ -1,0 +1,64 @@
+//go:build identityfixture
+
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+type localWorkload string
+
+func (v localWorkload) Verify(_ context.Context, authorization string) error {
+	if authorization != "Bearer "+string(v) {
+		return errors.New("denied")
+	}
+	return nil
+}
+
+func TestLocalCustomersCannotUseFixtureIdentityAsProvisioningAuthority(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	handler := localCustomerHandler(next, fixtureHandler(next, true, true), localWorkload("customer"), localWorkload("operator"))
+	input := `{"name":"TEST Retail Pharmacy","kind":"pharmacy","countryCode":"IN","stateCode":"OD","owner":{"givenName":"TEST","familyName":"Owner","email":"retail-owner@helivanta.invalid"}}`
+	for _, tc := range []struct {
+		path, credential, body string
+		want                   int
+	}{
+		{"/internal/v1/customer-signups", "", input, 401},
+		{"/internal/v1/customer-signups", fixtureCredential, input, 401},
+		{"/internal/v1/customer-signups", "Bearer customer", input, 204},
+		{"/internal/v1/customer-signups", "Bearer customer", strings.ReplaceAll(input, "helivanta.invalid", "example.org"), 400},
+		{"/internal/v1/customer-signups", "Bearer customer", strings.ReplaceAll(input, "TEST Retail", "Real Retail"), 400},
+		{"/internal/v1/customer-signups/verify-email", fixtureCredential, `{}`, 401},
+		{"/internal/v1/hospital-enrolments", "Bearer customer", `{}`, 401},
+		{"/internal/v1/hospital-enrolments", "Bearer operator", `{}`, 204},
+	} {
+		request := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		if tc.credential != "" {
+			request.Header.Set("Authorization", tc.credential)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != tc.want {
+			t.Fatalf("%s returned %d want %d", tc.path, response.Code, tc.want)
+		}
+	}
+}
+
+func TestLocalMailTransportCannotSendToExternalRecipientsOrProviders(t *testing.T) {
+	sender := localMailTransport{t.TempDir()}
+	for _, tc := range []struct{ target, to string }{
+		{"https://attacker.example/emails", "retail@helivanta.invalid"},
+		{"https://api.resend.com/emails", "owner@example.org"},
+		{"https://api.resend.com/emails", "bad\\r\\nBcc:test@example.org"},
+	} {
+		request := httptest.NewRequest(http.MethodPost, tc.target, strings.NewReader(`{"from":"Helivanta <onboarding@helivanta.com>","to":["`+tc.to+`"],"subject":"TEST","text":"TEST"}`))
+		if _, err := sender.RoundTrip(request); err == nil {
+			t.Fatal("mail escaped local synthetic delivery")
+		}
+	}
+}
