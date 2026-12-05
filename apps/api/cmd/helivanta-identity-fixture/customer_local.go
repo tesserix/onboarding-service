@@ -163,6 +163,7 @@ func (transport localMailTransport) RoundTrip(request *http.Request) (*http.Resp
 	if message.To[0] == "e2e-password-recovery-native-admin@helivanta.dev" || message.To[0] == "e2e-password-recovery-native-pharmacist@helivanta.dev" {
 		copy := request.Clone(request.Context())
 		copy.Body = io.NopCloser(bytes.NewReader(raw))
+		copy.Header.Set("Authorization", "Bearer re_helivanta_fixture_not_a_provider_key")
 		return (recoveryMailCapture{dir: transport.recoveryDirectory}).RoundTrip(copy)
 	}
 	recipient, err := mail.ParseAddress(message.To[0])

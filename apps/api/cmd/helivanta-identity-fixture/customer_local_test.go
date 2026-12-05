@@ -7,8 +7,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 type localWorkload string
@@ -60,5 +64,25 @@ func TestLocalMailTransportCannotSendToExternalRecipientsOrProviders(t *testing.
 		if _, err := sender.RoundTrip(request); err == nil {
 			t.Fatal("mail escaped local synthetic delivery")
 		}
+	}
+}
+
+func TestLocalCustomerMailPreservesTheIsolatedRecoveryMailbox(t *testing.T) {
+	directory := t.TempDir()
+	id := uuid.Must(uuid.NewV7()).String()
+	request := httptest.NewRequest(http.MethodPost, "https://api.resend.com/emails", strings.NewReader(`{"from":"Helivanta <onboarding@helivanta.com>","to":["e2e-password-recovery-native-admin@helivanta.dev"],"subject":"Reset your password — Helivanta","text":"12345678\n"}`))
+	request.Header.Set("Authorization", "Bearer re_local_mailbox_not_a_provider_credential")
+	request.Header.Set("Idempotency-Key", "helivanta-password-recovery-"+id)
+	response, err := (localMailTransport{directory}).RoundTrip(request)
+	if err != nil {
+		t.Fatal("local customer delivery broke the recovery mailbox", err)
+	}
+	defer response.Body.Close()
+	raw, err := os.ReadFile(filepath.Join(directory, id+".json"))
+	if response.StatusCode != 200 || err != nil || string(raw) != `{"email":"e2e-password-recovery-native-admin@helivanta.dev","code":"12345678"}` {
+		t.Fatal("recovery proof was not retained in its isolated mailbox")
+	}
+	if request.Header.Get("Authorization") != "Bearer re_local_mailbox_not_a_provider_credential" {
+		t.Fatal("mail transport mutated the caller's request")
 	}
 }
