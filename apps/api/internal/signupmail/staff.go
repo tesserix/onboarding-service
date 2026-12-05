@@ -41,7 +41,9 @@ func (c *Client) SendStaff(ctx context.Context, message StaffMessage) (string, e
 	default:
 		return "", ErrUnavailable
 	}
-	link := "https://helivanta.app/staff/accept#" + url.Values{"invitation": {message.InvitationID.String()}, "ticket": {message.Ticket}, "phase": {message.Phase}, "code": {message.Code}}.Encode()
+	link := c.verificationOrigin
+	link.Path = "/staff/accept"
+	fragment := url.Values{"invitation": {message.InvitationID.String()}, "ticket": {message.Ticket}, "phase": {message.Phase}, "code": {message.Code}}.Encode()
 	framed, err := c.frame(message.Email, content{
 		Subject:   heading + " — Helivanta",
 		Preheader: preheader,
@@ -49,7 +51,7 @@ func (c *Client) SendStaff(ctx context.Context, message StaffMessage) (string, e
 		Greeting:  greeting(message.Name),
 		Line:      message.WorkspaceName + " has invited you to Helivanta.",
 		Button:    button,
-		URL:       link,
+		URL:       link.String() + "#" + fragment,
 		Expiry:    "This link expires " + localTime(message.ExpiresAt) + ". Ask your administrator for another if it has expired.",
 		Note:      "Your administrator confirms your access after you join.",
 		Closing:   "Not expecting this invite? You can ignore this email.",

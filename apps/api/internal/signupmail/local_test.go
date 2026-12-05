@@ -48,3 +48,32 @@ func TestLocalVerificationLinkNeverTargetsProduction(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalStaffInvitationLinkNeverTargetsProduction(t *testing.T) {
+	key := t.TempDir() + "/mail-key"
+	if err := os.WriteFile(key, []byte("re_local_fixture_only"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	delivery := transport(func(r *http.Request) (*http.Response, error) {
+		var payload staffTestPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(payload.Text, "http://helivanta.localhost:4301/staff/accept#") || strings.Contains(payload.Text, "https://helivanta.app/staff/accept") {
+			t.Fatal("Staff invitation escaped local origin")
+		}
+		return staffTestResponse(), nil
+	})
+	client, err := NewLocal("dev", "http://auth.tesserix.localhost:20080", key, delivery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, phase := range []string{"email", "password"} {
+		message := staffMessageFixture()
+		message.Email = "qa-reviewer@helivanta.invalid"
+		message.Phase = phase
+		if _, err := client.SendStaff(context.Background(), message); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
