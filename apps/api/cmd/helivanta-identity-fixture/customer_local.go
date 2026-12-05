@@ -56,6 +56,8 @@ func prepareLocalCustomers(recoveryDirectory string) (*customerLocalRuntime, err
 	if strings.TrimSuffix(config.Host, "/") != "https://local-kube-api:6443" || config.Insecure || config.CAFile != "/local/ca.crt" || config.Proxy != nil || config.Impersonate.UserName != "" || config.ExecProvider != nil || config.AuthProvider != nil || config.BearerTokenFile != "/local/onboarding-api/token" {
 		return nil, errors.New("local signup escaped its owned workload authority")
 	}
+	config.QPS = 50
+	config.Burst = 100
 	customer, err := workloadidentity.New(config, "helivanta-customer-onboarding", "system:serviceaccount:helivanta:helivanta-api")
 	if err != nil {
 		return nil, err
