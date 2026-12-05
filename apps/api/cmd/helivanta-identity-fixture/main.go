@@ -182,6 +182,7 @@ func run() error {
 		}
 		defer customerLocal.cleanup()
 		options = append(options, customerLocal.options...)
+		options = append(options, onboarding.WithStaffIdentity("helivanta", native))
 	}
 	service := onboarding.New(st, onboarding.ZitadelIdentity{Client: native}, authz.New(st), log, options...)
 	dependencies := api.Deps{Tokens: machineVerifier, Service: service, Store: st, CustomerWorkloads: fixtureVerifier{}, DisableLegacyConsole: true, Log: log}
