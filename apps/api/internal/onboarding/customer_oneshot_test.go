@@ -139,7 +139,9 @@ func TestOneShotProofPolicyRefusalPreservesVerifiedPasswordRecovery(t *testing.T
 	if _, err = st.CustomerSignup(t.Context(), row.ID, row.ReceiptHash); err == nil {
 		t.Fatal("unproved receipt remained valid after proof")
 	}
+	native.mu.Lock()
 	native.passwordPol = false
+	native.mu.Unlock()
 	recovered := sha256.Sum256([]byte("recovered"))
 	if _, _, err = svc.ProveCustomer(t.Context(), customercontract.Proof{UserID: row.OwnerSubject, Code: "reset-1", Password: "Long-enough-pass-1!"}, recovered[:], true); err != nil {
 		t.Fatalf("native password-link recovery failed: %v", err)
