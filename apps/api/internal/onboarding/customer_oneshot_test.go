@@ -114,7 +114,7 @@ func TestOneShotProofVerifiesEmailBeforeSettingPassword(t *testing.T) {
 		t.Fatalf("receipt still asks for a step: %s", receipt.State)
 	}
 	after, err := st.CustomerSignup(t.Context(), row.ID, next[:])
-	if err != nil || !after.ReceiptVerified || after.PasswordConfigured {
+	if err != nil || !after.ReceiptVerified || !after.PasswordConfigured {
 		t.Fatalf("receipt not rotated as verified and configured: %+v %v", after, err)
 	}
 }
@@ -145,7 +145,7 @@ func TestOneShotProofPolicyRefusalPreservesVerifiedPasswordRecovery(t *testing.T
 		t.Fatalf("native password-link recovery failed: %v", err)
 	}
 	after, err = st.CustomerSignup(t.Context(), row.ID, recovered[:])
-	if err != nil || !after.ReceiptVerified || after.PasswordConfigured {
+	if err != nil || !after.ReceiptVerified || !after.PasswordConfigured {
 		t.Fatal("password recovery did not complete the same signup")
 	}
 }
