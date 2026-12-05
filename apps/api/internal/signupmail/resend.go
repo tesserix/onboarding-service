@@ -23,9 +23,10 @@ var ErrUnavailable = errors.New("email delivery unavailable")
 var sourceID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,200}$`)
 
 type Client struct {
-	keyFile string
-	from    string
-	http    *http.Client
+	verificationOrigin url.URL
+	keyFile            string
+	from               string
+	http               *http.Client
 }
 
 // Message is transient; native codes must never be persisted or logged.
@@ -39,7 +40,7 @@ func New(keyFile, from string, transport http.RoundTripper) (*Client, error) {
 	if keyFile == "" || (from != "onboarding@helivanta.app" && from != "onboarding@helivanta.com") {
 		return nil, ErrUnavailable
 	}
-	return &Client{keyFile: keyFile, from: from, http: &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &Client{verificationOrigin: url.URL{Scheme: "https", Host: "helivanta.app"}, keyFile: keyFile, from: from, http: &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
 
 // Send returns provider acceptance evidence, not an assertion of inbox delivery.
@@ -48,7 +49,9 @@ func (c *Client) Send(ctx context.Context, message Message) (string, error) {
 	if err != nil || address.Name != "" || address.Address != message.Email || len(message.Email) > 200 || !sourceID.MatchString(message.UserID) || message.Code == "" || len(message.Code) > 20 || strings.ContainsFunc(message.Code, unicode.IsControl) || (message.Phase != "email" && message.Phase != "password") || message.Organization == "" || !mailText(message.Organization, 150) || !mailText(message.Name, 200) {
 		return "", ErrUnavailable
 	}
-	link := url.URL{Scheme: "https", Host: "helivanta.app", Path: "/signup/verify", Fragment: url.Values{"phase": {message.Phase}, "userId": {message.UserID}, "code": {message.Code}}.Encode()}
+	link := c.verificationOrigin
+	link.Path = "/signup/verify"
+	link.Fragment = url.Values{"phase": {message.Phase}, "userId": {message.UserID}, "code": {message.Code}}.Encode()
 	// The email link opens the password form (helivanta#1763), so both phases
 	// say what the person will do next, not which native step this is.
 	body := content{
