@@ -159,6 +159,7 @@ func run() error {
 	writeTimeout := 15 * time.Second
 	recoveryEnabled := *recoveryDir != ""
 	if *mfaEnabled {
+		options = append(options, onboarding.WithStaffIdentity("helivanta", native))
 		options = append(options, onboarding.WithStaffMFARecovery("helivanta", native))
 		options = append(options, onboarding.WithStaffAccountUnlock("helivanta", native))
 		writeTimeout = 35 * time.Second
