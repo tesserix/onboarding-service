@@ -93,6 +93,9 @@ func TestFixtureMailboxRefusesSharedSymlinkAndRelativeDirectories(t *testing.T) 
 	if err := os.Mkdir(shared, 0755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(shared, 0755); err != nil {
+		t.Fatal(err)
+	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(shared, link); err != nil {
 		t.Fatal(err)
