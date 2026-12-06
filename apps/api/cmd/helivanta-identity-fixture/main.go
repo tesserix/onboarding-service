@@ -102,7 +102,12 @@ func run() error {
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	native := zitadel.New(localIssuer, zitadel.StaticToken(strings.TrimSpace(string(raw))), manifest.AdminOrgID, log)
-	pool, err := pgxpool.New(setup, *dsn)
+	poolConfig, err := pgxpool.ParseConfig(*dsn)
+	if err != nil {
+		return errors.New("local fixture database unavailable")
+	}
+	poolConfig.ConnConfig.Tracer = fixtureDatabaseTracer{log: log}
+	pool, err := pgxpool.NewWithConfig(setup, poolConfig)
 	if err != nil {
 		return errors.New("local fixture database unavailable")
 	}
