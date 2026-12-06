@@ -79,15 +79,21 @@ whose password succeeded. Budget, retry and credential rules match login-target.
 ## One-shot signup password (#50)
 
 `POST /internal/v1/customer-signups/verify-email` accepts an optional
-`password` with the email proof (helivanta#1763). In that one request the
-service requests the native reset code with `returnCode` (memory only, never
-stored), **sets the password first**, records it as configured, then verifies
-the email with the submitted code. A password the native policy refuses answers
-422 and consumes nothing, so the same link is retried; an expired email code
-answers 400 with the password kept and the receipt still awaiting email proof.
-The emailed password link (`/password` with its own code) remains the recovery
-path. The receipt capability alone never gains password-setting authority: the
-emailed code stays a required input. Proof-attempt budgets are unchanged.
+`password` with the email proof. The service verifies the submitted native email
+code and rechecks the exact native owner before rotating the receipt. Only after
+that proof and durable recovery receipt may it request a native reset code
+(memory only) and attempt initial password setup. An email proof never replaces
+an already configured credential or sets a password for an already verified
+native identity.
+
+If the optional password fails policy or its native outcome is uncertain, the
+successful email-proof response returns `password_action_required`, preserving
+the rotated receipt without claiming password success. The consumer offers the
+existing emailed password-link flow. It must use the returned state rather than
+infer password completion from HTTP success. A rejected email code cannot change
+a credential, mark it configured or rotate a receipt. Password-only proof still
+requires the recipient's native reset code; explicit policy refusal leaves that
+password proof available for retry. Proof-attempt budgets are unchanged.
 
 ## Recipient-wide delivery budgets
 
