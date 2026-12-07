@@ -156,12 +156,16 @@ func (s *Service) AccountChoices(ctx context.Context, in customercontract.Discov
 }
 
 func (s *Service) recordAccountLookupFailure(ctx context.Context, phase string, started time.Time, err error) {
-	if !errors.Is(err, ErrUnavailable) {
+	if !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrNotFound) {
 		return
 	}
 	logger := s.log
 	if logger == nil {
 		logger = slog.Default()
 	}
-	logger.ErrorContext(ctx, "account lookup unavailable", "phase", phase, "elapsed_ms", time.Since(started).Milliseconds(), "parent_deadline", errors.Is(ctx.Err(), context.DeadlineExceeded), "parent_cancelled", errors.Is(ctx.Err(), context.Canceled))
+	if errors.Is(err, ErrUnavailable) {
+		logger.ErrorContext(ctx, "account lookup unavailable", "phase", phase, "elapsed_ms", time.Since(started).Milliseconds(), "parent_deadline", errors.Is(ctx.Err(), context.DeadlineExceeded), "parent_cancelled", errors.Is(ctx.Err(), context.Canceled))
+		return
+	}
+	logger.InfoContext(ctx, "account lookup denied", "phase", phase, "elapsed_ms", time.Since(started).Milliseconds())
 }

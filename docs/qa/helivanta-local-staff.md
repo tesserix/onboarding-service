@@ -31,3 +31,19 @@ Staff linking and independent review acceptance are recorded separately in the
 Helivanta story. These unit and boundary results do not complete that journey.
 No production deployment, database migration, administrator grant or policy
 activation is part of this fixture correction.
+
+## Native signup identity-scope diagnosis
+
+Helivanta's email/password proof-response-loss cases reach native password
+completion, where the private identity credential projection returns 404.
+`customerIdentityScope` remains strict: current tenant-owned organization,
+product enrollment and native proof are still required. The account lookup
+boundary now records a fixed info-level `account lookup denied` phase for
+`ErrNotFound`, while dependency failures retain the existing error-level message.
+Neither log includes tenant, subject, mailbox proof or upstream error/body text.
+
+The diagnostic regression first failed in hosted run 47763406933 on d07c205
+because no denial phase was emitted. The collector consumer allowlists only the
+four existing scope phases. This does not establish the rejected live condition,
+change admission or relax the strict fresh-tenant decision in #41. A new pinned
+native run is required to observe the actual rejected phase.
