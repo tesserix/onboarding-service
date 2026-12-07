@@ -196,9 +196,11 @@ func (s *Store) FinishCustomerSignup(ctx context.Context, row CustomerSignup, st
 		}
 	}
 	result, err := s.pool.Exec(ctx, `UPDATE customer_signups SET state=$4,error_code=$5,
-        retry_at=$6,attempts=$7,lease_until=NULL,lease_id=NULL,updated_at=now()
+        retry_at=CASE WHEN receipt_verified IS DISTINCT FROM $8 OR primary_credential_configured IS DISTINCT FROM $9
+          THEN LEAST($6::timestamptz,clock_timestamp()) ELSE $6 END,
+        attempts=$7,lease_until=NULL,lease_id=NULL,updated_at=now()
         WHERE id=$1 AND lease_id=$2 AND state=$3`,
-		row.ID, row.LeaseID, row.State, state, errorCode, retryAt, attempts)
+		row.ID, row.LeaseID, row.State, state, errorCode, retryAt, attempts, row.ReceiptVerified, row.PasswordConfigured)
 	if err != nil {
 		return err
 	}
@@ -246,7 +248,8 @@ func (s *Store) customerSignupByID(ctx context.Context, id uuid.UUID) (CustomerS
 // proof completed (one-shot signup, helivanta#1763), so the receipt never asks
 // for a password link the account does not need.
 func (s *Store) MarkSignupPasswordConfigured(ctx context.Context, id uuid.UUID) error {
-	result, err := s.pool.Exec(ctx, `UPDATE customer_signups SET primary_credential_configured=true, updated_at=now()
+	result, err := s.pool.Exec(ctx, `UPDATE customer_signups SET primary_credential_configured=true,
+   retry_at=CASE WHEN NOT primary_credential_configured THEN LEAST(retry_at,clock_timestamp()) ELSE retry_at END, updated_at=now()
    WHERE id=$1 AND state NOT IN ('existing_account','needs_support')`, id)
 	if err != nil {
 		return err
@@ -264,6 +267,7 @@ func (s *Store) RotateSignupReceipt(ctx context.Context, id uuid.UUID, hash []by
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		row, err := scanCustomerSignup(tx.QueryRow(ctx, `UPDATE customer_signups SET receipt_hash=$2,
+   retry_at=CASE WHEN NOT receipt_verified OR ($3 AND NOT primary_credential_configured) THEN LEAST(retry_at,clock_timestamp()) ELSE retry_at END,
    receipt_verified=true,primary_credential_configured=primary_credential_configured OR $3,receipt_expires_at=now()+interval '7 days',updated_at=now()
    WHERE id=$1 AND state NOT IN ('existing_account','needs_support') RETURNING `+customerSignupColumns, id, hash, passwordConfigured))
 		if err != nil {

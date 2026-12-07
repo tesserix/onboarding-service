@@ -53,6 +53,7 @@ type fixtureManifest struct {
 	MachineUserID   string `json:"machineUserId,omitempty"`
 	MachineClientID string `json:"machineClientId,omitempty"`
 	AdminOrgID      string `json:"adminOrgId"`
+	AdminOrgName    string `json:"adminOrgName,omitempty"`
 }
 type fixtureVerifier struct{}
 
@@ -74,6 +75,7 @@ func run() error {
 	patPath := flag.String("pat-file", "dev/zitadel/secrets/helivanta-seed.pat", "local native seed credential file")
 	dsn := flag.String("dsn", "postgres://helivanta:helivanta@127.0.0.1:5432/onboarding_fixture?sslmode=disable", "isolated local fixture database")
 	mfaEnabled := flag.Bool("staff-mfa-recovery", false, "enable isolated real native Staff MFA recovery")
+	customerEnabled := flag.Bool("customer-onboarding", false, "enable isolated synthetic customer signup with real local workload identity")
 	recoveryDir := flag.String("password-recovery-outbox", "", "explicit isolated recovery mailbox; empty keeps read-only mode")
 	flag.Parse()
 	if err := validateConfig(os.Getenv("HELIVANTA_IDENTITY_FIXTURE"), os.Getenv("ZITADEL_ISSUER_URL"), *dsn); err != nil {
@@ -100,7 +102,12 @@ func run() error {
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	native := zitadel.New(localIssuer, zitadel.StaticToken(strings.TrimSpace(string(raw))), manifest.AdminOrgID, log)
-	pool, err := pgxpool.New(setup, *dsn)
+	poolConfig, err := pgxpool.ParseConfig(*dsn)
+	if err != nil {
+		return errors.New("local fixture database unavailable")
+	}
+	poolConfig.ConnConfig.Tracer = fixtureDatabaseTracer{log: log}
+	pool, err := pgxpool.NewWithConfig(setup, poolConfig)
 	if err != nil {
 		return errors.New("local fixture database unavailable")
 	}
@@ -152,6 +159,7 @@ func run() error {
 	writeTimeout := 15 * time.Second
 	recoveryEnabled := *recoveryDir != ""
 	if *mfaEnabled {
+		options = append(options, onboarding.WithStaffIdentity("helivanta", native))
 		options = append(options, onboarding.WithStaffMFARecovery("helivanta", native))
 		options = append(options, onboarding.WithStaffAccountUnlock("helivanta", native))
 		writeTimeout = 35 * time.Second
@@ -169,9 +177,44 @@ func run() error {
 		options = append(options, onboarding.WithCustomerMail(mail))
 		writeTimeout = 35 * time.Second
 	}
+	var customerLocal *customerLocalRuntime
+	if *customerEnabled {
+		if !*mfaEnabled || !recoveryEnabled {
+			return errors.New("local customer onboarding requires both isolated identity recovery fixtures")
+		}
+		customerLocal, err = prepareLocalCustomers(*recoveryDir)
+		if err != nil {
+			return err
+		}
+		defer customerLocal.cleanup()
+		options = append(options, customerLocal.options...)
+		options = append(options, onboarding.WithStaffIdentity("helivanta", native))
+	}
 	service := onboarding.New(st, onboarding.ZitadelIdentity{Client: native}, authz.New(st), log, options...)
-	router := api.NewRouter(api.Deps{Tokens: machineVerifier, Service: service, Store: st, CustomerWorkloads: fixtureVerifier{}, DisableLegacyConsole: true, Log: log})
+	dependencies := api.Deps{Tokens: machineVerifier, Service: service, Store: st, CustomerWorkloads: fixtureVerifier{}, DisableLegacyConsole: true, Log: log}
+	if customerLocal != nil {
+		dependencies.CustomerWorkloads = joinedLocalVerifier{fixtureVerifier{}, customerLocal.customer}
+		dependencies.HospitalWorkloads = customerLocal.operator
+	}
+	router := api.NewRouter(dependencies)
 	handler := fixtureHandler(router, recoveryEnabled, *mfaEnabled)
+	if customerLocal != nil {
+		handler = localCustomerHandler(router, handler, customerLocal.customer, customerLocal.operator)
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case now := <-ticker.C:
+					if e := service.DeliverCustomers(ctx, now.UTC()); e != nil && ctx.Err() == nil {
+						log.Warn("local customer delivery is pending")
+					}
+				}
+			}
+		}()
+	}
 	server := &http.Server{Addr: "127.0.0.1:18787", Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: writeTimeout, IdleTimeout: 30 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()

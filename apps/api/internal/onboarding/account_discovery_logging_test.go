@@ -30,3 +30,24 @@ func TestAccountChoiceFailureDiagnosticsExcludeMailboxProof(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountScopeDenialDiagnosticsExcludeIdentityAndUpstreamDetails(t *testing.T) {
+	var output bytes.Buffer
+	service := New(nil, nil, nil, slog.New(slog.NewJSONHandler(&output, nil)))
+	service.recordAccountLookupFailure(t.Context(), "scope_organization_record", time.Now(), errors.Join(ErrNotFound, errors.New("PRIVATE-TENANT PRIVATE-SUBJECT PRIVATE-UPSTREAM")))
+	if !strings.Contains(output.String(), `"msg":"account lookup denied"`) || !strings.Contains(output.String(), `"phase":"scope_organization_record"`) {
+		t.Fatal("scope denial did not report its fixed phase")
+	}
+	for _, sensitive := range []string{"PRIVATE-TENANT", "PRIVATE-SUBJECT", "PRIVATE-UPSTREAM"} {
+		if strings.Contains(output.String(), sensitive) {
+			t.Fatal("scope denial disclosed private identity or upstream details")
+		}
+	}
+	output.Reset()
+	for _, err := range []error{nil, ErrInvalid, ErrConflict} {
+		service.recordAccountLookupFailure(t.Context(), "scope_organization_record", time.Now(), err)
+	}
+	if output.Len() != 0 {
+		t.Fatal("non-scope outcomes were reported as scope denials")
+	}
+}
