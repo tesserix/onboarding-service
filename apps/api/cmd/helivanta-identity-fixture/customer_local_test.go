@@ -38,6 +38,12 @@ func TestLocalCustomersCannotUseFixtureIdentityAsProvisioningAuthority(t *testin
 		{"/internal/v1/customer-signups", "Bearer customer", strings.ReplaceAll(input, "helivanta.invalid", "example.org"), 400},
 		{"/internal/v1/customer-signups", "Bearer customer", strings.ReplaceAll(input, "TEST Retail", "Real Retail"), 400},
 		{"/internal/v1/customer-signups/verify-email", fixtureCredential, `{}`, 401},
+		{"/internal/v1/customer-signups/staff-invitations/status", "Bearer customer", `{}`, 204},
+		{"/internal/v1/customer-signups/staff-invitations/email", "Bearer customer", `{}`, 204},
+		{"/internal/v1/customer-signups/staff-invitations/password", "Bearer customer", `{}`, 204},
+		{"/internal/v1/customer-signups/staff-invitations/resend", "Bearer customer", `{}`, 204},
+		{"/internal/v1/customer-signups/staff-invitations/status", fixtureCredential, `{}`, 401},
+		{"/internal/v1/customer-signups/staff-invitations/anything", "Bearer customer", `{}`, 404},
 		{"/internal/v1/hospital-enrolments", "Bearer customer", `{}`, 401},
 		{"/internal/v1/hospital-enrolments", "Bearer operator", `{}`, 204},
 	} {
@@ -84,5 +90,27 @@ func TestLocalCustomerMailPreservesTheIsolatedRecoveryMailbox(t *testing.T) {
 	}
 	if request.Header.Get("Authorization") != "Bearer re_local_mailbox_not_a_provider_credential" {
 		t.Fatal("mail transport mutated the caller's request")
+	}
+}
+
+func TestLocalStaffCreationIsConfinedToSyntheticContacts(t *testing.T) {
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
+	handler := localCustomerHandler(next, fixtureHandler(next, true, true), localWorkload("customer"), localWorkload("operator"))
+	path := "/v1/orgs/11111111-1111-1111-1111-111111111111/staff-identities/0195e71a-3233-7001-8001-010203040506"
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{"email":"qa-reviewer@helivanta.invalid","given_name":"TEST QA","family_name":"Reviewer","reason":"Synthetic local QA","actor_subject":"owner"}`, 204},
+		{`{"email":"reviewer@example.org","given_name":"TEST QA","family_name":"Reviewer","reason":"Synthetic local QA","actor_subject":"owner"}`, 400},
+		{`{"email":"qa-reviewer@helivanta.invalid","given_name":"Real Person","family_name":"Reviewer","reason":"Synthetic local QA","actor_subject":"owner"}`, 400},
+		{strings.Repeat("x", 4097), 400},
+	} {
+		request := httptest.NewRequest(http.MethodPut, path, strings.NewReader(tc.body))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != tc.want {
+			t.Fatalf("synthetic contact boundary returned %d want %d", response.Code, tc.want)
+		}
 	}
 }

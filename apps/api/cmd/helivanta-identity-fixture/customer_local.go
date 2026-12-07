@@ -99,6 +99,19 @@ func localCustomerHandler(next, fallback http.Handler, customer, operator api.Wo
 	const root = "/internal/v1/customer-signups"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/v1/orgs/") {
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+			if r.Method == http.MethodPut && len(parts) == 5 && parts[3] == "staff-identities" {
+				raw, err := io.ReadAll(io.LimitReader(r.Body, 4097))
+				var contact struct {
+					Email     string `json:"email"`
+					GivenName string `json:"given_name"`
+				}
+				if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &contact) != nil || !strings.HasPrefix(contact.GivenName, "TEST ") || !strings.HasSuffix(strings.ToLower(contact.Email), "@helivanta.invalid") {
+					http.Error(w, "use TEST Staff and a synthetic helivanta.invalid contact", 400)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(raw))
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -107,6 +120,10 @@ func localCustomerHandler(next, fallback http.Handler, customer, operator api.Wo
 		if strings.HasPrefix(r.URL.Path, root+"/") {
 			rest := strings.TrimPrefix(r.URL.Path, root+"/")
 			scoped = r.Method == http.MethodPost && (rest == "verify-email" || rest == "password" || rest == "email-link" || rest == "password-link")
+			if r.Method == http.MethodPost && strings.HasPrefix(rest, "staff-invitations/") {
+				action := strings.TrimPrefix(rest, "staff-invitations/")
+				scoped = action == "status" || action == "email" || action == "password" || action == "resend"
+			}
 			parts := strings.Split(rest, "/")
 			id, err := uuid.Parse(parts[0])
 			if err == nil && id.Version() == 7 && id.String() == parts[0] {
