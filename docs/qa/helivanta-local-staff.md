@@ -47,3 +47,21 @@ because no denial phase was emitted. The collector consumer allowlists only the
 four existing scope phases. This does not establish the rejected live condition,
 change admission or relax the strict fresh-tenant decision in #41. A new pinned
 native run is required to observe the actual rejected phase.
+
+## Native proof progress and provisioning scheduling
+
+Real PostgreSQL regressions failed in run 47765197186 on 68abfbf: newly verified
+email, password proof and durable credential configuration all stayed behind an
+older retry delay, and a delivery leased before the proof could schedule another
+old delay after proof committed. No native permission or scope assertion failed
+in those tests; they reproduce the owner queue's timing independently.
+
+New durable proof progress now brings pending provisioning due immediately in
+the same owner write. An active lease is preserved. When that older lease
+finishes, it compares its captured proof/credential state with current durable
+state and preserves the wake-up if progress occurred. Lease and intent-state
+fences remain; an old result after reassignment still conflicts. Repeated proof
+with unchanged durable state cannot bypass provisioning backoff. No new worker,
+service, migration, native policy, retry budget or application authorization is
+introduced. Strict enrollment/native proof still gates identity projection.
+Hosted green and exact-pin browser acceptance remain required.

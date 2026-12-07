@@ -95,3 +95,39 @@ func TestInFlightSignupDeliveryCannotPostponeNewNativeProof(t *testing.T) {
 		t.Fatal("old lease survived reassignment", err)
 	}
 }
+
+func TestUnchangedNativeProofDoesNotBypassProvisioningBackoff(t *testing.T) {
+	s := newStore(t)
+	seedProduct(t, s, "helivanta")
+	in := signupCommand(t)
+	if _, err := s.ReserveCustomerSignup(t.Context(), in, audit.Event{ActorType: audit.ActorSystem, ActorID: "signup-test", Outcome: audit.OutcomeSuccess}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RotateSignupReceipt(t.Context(), in.ID, digest("original proof"), true); err != nil {
+		t.Fatal(err)
+	}
+	var now time.Time
+	if err := s.pool.QueryRow(t.Context(), `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	leased, err := s.LeaseCustomerSignups(t.Context(), 1, now)
+	if err != nil || len(leased) != 1 {
+		t.Fatal("proven signup was not leased", err, len(leased))
+	}
+	if err = s.FinishCustomerSignup(t.Context(), leased[0], "identity_requested", "identity_unavailable", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RotateSignupReceipt(t.Context(), in.ID, digest("same proven state"), true); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.MarkSignupPasswordConfigured(t.Context(), in.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.pool.QueryRow(t.Context(), `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	ready, err := s.LeaseCustomerSignups(t.Context(), 1, now)
+	if err != nil || len(ready) != 0 {
+		t.Fatal("unchanged proof bypassed provisioning backoff", err, len(ready))
+	}
+}
